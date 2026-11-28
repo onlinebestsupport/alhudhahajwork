@@ -356,7 +356,7 @@ Click [🚪 Logout] in header
 Flet runs as a **single-page app** — no URL routing by default. Everything happens in one URL.
 
 ```
-http://127.0.0.1:5000/          ← Everything lives here
+<local-or-deployed-app-url>/    ← Everything lives here
 ```
 
 **But internally, these "views" replace the page**:

@@ -12,7 +12,7 @@ I have updated this file to include everything we have done, all the new feature
 This is the single maintenance reference for future updates to the Alhudha Haj Travel System.
 
 Think of your system like a house:
-1. **Your Computer (`C:\Users\Masood\Desktop\FLET_HAJ`)** = The Blueprint (where you edit code).
+1. **Your local project folder** = The Blueprint (where you edit code).
 2. **GitHub** = The Vault (where your code is safely stored).
 3. **Railway** = The Live House (where the world visits your app).
 
@@ -31,7 +31,7 @@ Whenever you change something, it must flow in this exact order: **Computer → 
 ## 🖥️ PART 1: Your Local Computer (Command Prompt)
 Open your Command Prompt and go to your folder:
 ```cmd
-cd /d C:\Users\Masood\Desktop\FLET_HAJ
+cd /d <project-root>
 ```
 
 ### 1. The "Save Game" Formula (Pushing to GitHub)

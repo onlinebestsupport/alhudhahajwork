@@ -1,6 +1,6 @@
 # FLET_HAJ — Changelog & Notes
 
-**Project root:** `C:\Users\Masood\Desktop\FLET_HAJ`
+**Project root:** `<project-root>`
 **Live deploy:** `https://alhudhahaj.work`
 **Last updated:** 2026-10-07
 **Maintained by:** Masood
@@ -137,5 +137,4 @@ if self._inner_column is None:
 def _toggle_batch_row_by_id(self, batch_id):
     # ✅ calls _auto_save_batch_state()
     # ❌ does NOT call _rebuild_batch_rows()
-
 

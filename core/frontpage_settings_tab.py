@@ -16,7 +16,7 @@ from core.frontpage_config import (
     DEFAULT_CONFIG, load_config, save_config, _deep_merge,
     gallery_dir, gallery_summary,
     MAX_PACKAGES_SHOWN_DEFAULT)
-from core.helpers import responsive_dialog_size
+from core.helpers import responsive_dialog_size, log_exception
 
 
 # =================================================================================
@@ -1502,15 +1502,24 @@ class FrontPageSettingsTab:
                 headers["Authorization"] = f"Bearer {admin_key}"
             async def _del():
                 try:
+                    port = os.getenv("PORT", "8000").strip() or "8000"
+                    base_url = os.getenv(
+                        "APP_INTERNAL_BASE_URL",
+                        f"http://127.0.0.1:{port}",
+                    ).rstrip("/")
                     async with httpx.AsyncClient(
-                            base_url="http://127.0.0.1:8080",
+                            base_url=base_url,
                             timeout=30.0) as cli:
-                        await cli.request(
+                        response = await cli.request(
                             "DELETE", "/api/admin/gallery/item",
                             params={"media_type": media_type, "url": url},
                             headers=headers)
-                except Exception:
-                    pass
+                        response.raise_for_status()
+                except Exception as ex:
+                    log_exception(
+                        "FRONTPAGE", "GALLERY_DELETE_FAILED", ex,
+                        media_type=media_type,
+                    )
             try:
                 self.page_ref.run_task(_del)
             except Exception:

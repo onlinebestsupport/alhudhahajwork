@@ -47,6 +47,20 @@ ADMIN_API_KEY.txt
 # =============================================================================
 # 07. Windows and local-machine runtime files
 # =============================================================================
+# All application data is runtime state and belongs on the Railway volume.
+# Never commit production CSVs, backups, or generated configuration.
+/data/*
+!/data/.gitkeep
+!/data/gallery/
+!/data/gallery/photos/
+!/data/gallery/videos/
+!/data/gallery/photos/.gitkeep
+!/data/gallery/videos/.gitkeep
+!/data/documents/
+!/data/documents/.gitkeep
+/documents/
+/seed_data/
+*.zip
 data/powershell/
 data/frontpage_config.json
 
