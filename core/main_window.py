@@ -185,6 +185,43 @@ class MainWindowView:
         log_event("MAIN", "ADMIN_SHELL_INIT", db=self.db,
                   user_role=self.current_user.get("role", "unknown"),
                   build=APP_BUILD_ID)
+        try:
+            self.page.on_resize = self._on_page_resize
+        except Exception as ex:
+            log_exception("MAIN", "RESIZE_HANDLER_REGISTER_FAILED", ex,
+                          db=self.db)
+        self._log_viewport_context("init")
+
+    def _viewport_context(self):
+        """Return non-sensitive client sizing details for responsive diagnostics."""
+        def number(*names):
+            for name in names:
+                try:
+                    value = getattr(self.page, name, None)
+                    if value is not None:
+                        return round(float(value), 2)
+                except (TypeError, ValueError):
+                    continue
+            return 0
+        width = number("width", "window_width")
+        height = number("height", "window_height")
+        platform = str(getattr(self.page, "platform", "") or "unknown")
+        return {
+            "platform": platform[:40],
+            "viewport_width": width,
+            "viewport_height": height,
+            "mobile_breakpoint": width == 0 or width < 700,
+            "orientation": ("portrait" if height > width else
+                            "landscape" if width else "unknown"),
+            "device_pixel_ratio": number("device_pixel_ratio", "pixel_ratio"),
+        }
+
+    def _log_viewport_context(self, source):
+        log_event("MAIN", "CLIENT_VIEWPORT", db=self.db, source=source,
+                  **self._viewport_context())
+
+    def _on_page_resize(self, e=None):
+        self._log_viewport_context("resize")
 
     # =============================================================================
     # Navigation callback
@@ -656,6 +693,7 @@ class MainWindowView:
             controls=[header, self.tabs_control, status_bar],
             spacing=0,
             expand=True)
+        self._log_viewport_context("admin_shell_ready")
 
         try:
             self.page.run_task(self._clock_loop)

@@ -141,7 +141,7 @@ class PassportReaderTab:
             label="Folder path on server",
             hint_text="e.g. /app/data/passport_import",
             dense=True, expand=True)
-        self.file_picker = ft.FilePicker()
+        self.file_picker = ft.FilePicker(on_result=self._device_files_selected)
         self._picker_registered = False
         self.root = self._build()
         self._register_picker()
@@ -295,6 +295,27 @@ class PassportReaderTab:
             ], spacing=5, tight=True),
             on_click=handler, height=38, bgcolor=color)
 
+    def _device_picker_button(self):
+        """Use a client action so Safari opens the chooser in the original tap."""
+        try:
+            action = ft.PickFiles(
+                self.file_picker, allow_multiple=True, with_data=True,
+                allowed_extensions=["pdf", "jpg", "jpeg", "png"])
+            return ft.Button(
+                content=ft.Row([
+                    ft.Icon(self._icon("UPLOAD_FILE", "UPLOAD"),
+                            size=15, color="#ffffff"),
+                    ft.Text("Select Files from Device", size=11,
+                            color="#ffffff"),
+                ], spacing=5, tight=True),
+                action=action, height=38, bgcolor="#7c3aed")
+        except Exception as ex:
+            log_exception("PASSPORT_READER", "DEVICE_PICKER_ACTION_BUILD_FAILED",
+                          ex, db=self.db)
+            return self._button("Select Files from Device",
+                                self._icon("UPLOAD_FILE", "UPLOAD"),
+                                "#7c3aed", self.select_device_files)
+
     def _build(self):
         log_event("PASSPORT_READER", "BUILD_START", db=self.db)
 
@@ -397,26 +418,29 @@ class PassportReaderTab:
                 "On a phone/browser, the server cannot read a client path. "
                 "Use Select Files from Device and choose all passport PDF/JPEG/PNG pages together.",
                 size=10, color="#92400e"),
-            ft.Row([
-                self._button("Select Files from Device",
-                             self._icon("UPLOAD_FILE", "UPLOAD"),
-                             "#7c3aed", self.select_device_files),
-                self._button("Read Folder",
-                             self._icon("DOCUMENT_SCANNER"),
-                             "#2563eb", self.scan_local_folder),
-                self._button("CSV", self._icon("DOWNLOAD"), "#0f766e",
-                             lambda e: self.export("csv", local=True)),
-                self._button("Excel",
-                             self._icon("TABLE_VIEW", "GRID_VIEW"),
-                             "#15803d",
-                             lambda e: self.export("xlsx", local=True)),
-                self._button("PDF",
-                             self._icon("PICTURE_AS_PDF", "DESCRIPTION"),
-                             "#b91c1c",
-                             lambda e: self.export("pdf", local=True)),
-                self._button("Clear", self._icon("DELETE", "CLEAR"),
-                             "#b91c1c", self._clear_local),
-            ], wrap=True, spacing=6),
+            ft.ResponsiveRow([
+                ft.Container(content=self._device_picker_button(),
+                             col={"xs": 6, "sm": 6, "md": 4}),
+                ft.Container(content=self._button(
+                    "Read Folder", self._icon("DOCUMENT_SCANNER"),
+                    "#2563eb", self.scan_local_folder),
+                    col={"xs": 6, "sm": 6, "md": 2}),
+                ft.Container(content=self._button(
+                    "CSV", self._icon("DOWNLOAD"), "#0f766e",
+                    lambda e: self.export("csv", local=True)),
+                    col={"xs": 4, "sm": 4, "md": 2}),
+                ft.Container(content=self._button(
+                    "Excel", self._icon("TABLE_VIEW", "GRID_VIEW"),
+                    "#15803d", lambda e: self.export("xlsx", local=True)),
+                    col={"xs": 4, "sm": 4, "md": 2}),
+                ft.Container(content=self._button(
+                    "PDF", self._icon("PICTURE_AS_PDF", "DESCRIPTION"),
+                    "#b91c1c", lambda e: self.export("pdf", local=True)),
+                    col={"xs": 4, "sm": 4, "md": 2}),
+                ft.Container(content=self._button(
+                    "Clear", self._icon("DELETE", "CLEAR"), "#b91c1c",
+                    self._clear_local), col={"xs": 4, "sm": 4, "md": 2}),
+            ], spacing=6, run_spacing=6),
             self.local_status,
             self.local_table,
         ], spacing=8, scroll=ft.ScrollMode.AUTO, expand=True)
@@ -430,6 +454,78 @@ class PassportReaderTab:
         text = re.sub(r"\s+[a-z]{1,5}[.:]?$", "", text, flags=re.I)
         text = re.sub(r"\s+(?:totes|Cos:|eS|uk|rie|ie|AG|ea)$", "", text, flags=re.I)
         return text.strip()
+
+    def _device_files_selected(self, e=None):
+        """Receive files from the PickFiles client action and process them server-side."""
+        files = list(getattr(e, "files", None) or [])
+        log_event("PASSPORT_READER", "DEVICE_PICKER_RESULT", db=self.db,
+                  file_count=len(files),
+                  file_names=[str(getattr(item, "name", ""))[:120]
+                              for item in files])
+        try:
+            self.page.run_task(self._save_device_files, files)
+        except Exception as ex:
+            log_exception("PASSPORT_READER", "DEVICE_PICKER_RESULT_QUEUE_FAILED",
+                          ex, db=self.db)
+            self.local_status.value = f"Could not process selected files: {ex}"
+            self._local_status_update()
+
+    async def _save_device_files(self, files):
+        """Persist selected browser files below the durable application data directory."""
+        try:
+            if not files:
+                self.local_status.value = "No files selected."
+                self._local_status_update()
+                return
+            batch = (Path(self.db.data_dir) / "uploads" /
+                     "passport_reader" /
+                     (datetime.now().strftime("%Y%m%d_%H%M%S_") +
+                      uuid.uuid4().hex[:8]))
+            batch.mkdir(parents=True, exist_ok=True)
+            saved = []
+            for item in files:
+                name = Path(str(getattr(item, "name", "passport"))).name
+                if Path(name).suffix.lower() not in {".pdf", ".jpg", ".jpeg", ".png"}:
+                    log_event("PASSPORT_READER", "DEVICE_FILE_SKIPPED",
+                              db=self.db, reason="unsupported_extension",
+                              name=name[:120])
+                    continue
+                data = getattr(item, "bytes", None)
+                if not (isinstance(data, bytes) and data):
+                    file_id = getattr(item, "id", None)
+                    getter = getattr(self.file_picker, "get_file_bytes", None)
+                    if file_id is not None and getter:
+                        data = getter(file_id)
+                        if hasattr(data, "__await__"):
+                            data = await data
+                src_path = getattr(item, "path", None)
+                target = batch / name
+                if isinstance(data, bytes) and data:
+                    target.write_bytes(data)
+                elif isinstance(src_path, str) and Path(src_path).is_file():
+                    target.write_bytes(Path(src_path).read_bytes())
+                else:
+                    log_event("PASSPORT_READER", "DEVICE_FILE_SKIPPED",
+                              db=self.db, reason="no_bytes_or_local_path",
+                              name=name[:120])
+                    continue
+                saved.append(target)
+            if not saved:
+                raise RuntimeError("The browser returned no readable file bytes")
+            self.local_folder_path.value = str(batch)
+            self.local_status.value = (
+                f"Uploaded {len(saved)} file(s) to durable storage. "
+                "Click Read Folder to start OCR.")
+            self._local_status_update()
+            log_event("PASSPORT_READER", "DEVICE_FILES_SAVED", db=self.db,
+                      folder=str(batch), file_count=len(saved),
+                      files=[p.name for p in saved])
+        except Exception as ex:
+            traceback.print_exc()
+            log_exception("PASSPORT_READER", "DEVICE_FILE_SAVE_FAILED", ex,
+                          db=self.db)
+            self.local_status.value = f"Device file selection failed: {ex}"
+            self._local_status_update()
 
     def select_device_files(self, e=None):
         """Upload mixed passport files selected on the current device."""
@@ -522,19 +618,37 @@ class PassportReaderTab:
                 continue
             # Some scans place the value after ':' or '-' on the same line.
             remainder = re.sub(r"^[\s:;,.\-]+", "", line[match.end():]).strip()
-            if remainder and not re.search(r"\b(?:name|address|pin|old|file|mother|father|spouse)\b", remainder, re.IGNORECASE):
+            if remainder and not re.search(
+                    r"\b(?:name|address|pin|old|file|mother|father|spouse|"
+                    r"legal\s+guardian|guardian)\b", remainder, re.IGNORECASE):
                 value = remainder
             else:
                 value = ""
                 for candidate in lines[index + 1:index + 4]:
-                    if re.search(r"\b(?:name\s+of|address|pin|old\s+passport|file\s+no|mother|father|spouse)\b", candidate, re.IGNORECASE):
+                    if re.search(
+                            r"\b(?:name\s+of|address|pin|old\s+passport|"
+                            r"file\s+no|mother|father|spouse|legal\s+guardian|"
+                            r"emigration|check\s+required)\b", candidate,
+                            re.IGNORECASE):
                         break
+                    candidate = re.sub(r"[^A-Za-z .'-]", " ", candidate)
+                    candidate = self._clean_ocr_noise(re.sub(r"\s+", " ", candidate))
+                    if not candidate or len(candidate.replace(" ", "")) < 2:
+                        continue
                     value = candidate
                     break
             value = re.sub(r"[^A-Za-z .'-]", " ", value)
             value = self._clean_ocr_noise(re.sub(r"\s+", " ", value))
             if len(value.replace(" ", "")) >= 2:
+                log_event("PASSPORT_READER", "BACK_FIELD_EXTRACTED", db=self.db,
+                          field=label[:80], source_line=index + 1,
+                          value_length=len(value))
                 return value
+            log_event("PASSPORT_READER", "BACK_FIELD_SKIPPED", db=self.db,
+                      field=label[:80], reason="label_or_invalid_candidate",
+                      source_line=index + 1)
+        log_event("PASSPORT_READER", "BACK_FIELD_SKIPPED", db=self.db,
+                  field=label[:80], reason="label_not_found")
         return ""
 
     def _get_all_fields(self, row):
@@ -622,9 +736,11 @@ class PassportReaderTab:
 
         if back:
             data["father"] = self._extract_back_field(
-                r"(?:name\s+of\s+father|father(?:'s)?\s+name)", back)
+                r"(?:name\s+of\s+father|name\s+of\s+fath(?:er|e)|"
+                r"father(?:'s)?\s+name)", back)
             data["mother"] = self._extract_back_field(
-                r"(?:name\s+of\s+mother|mother(?:'s)?\s+name)", back)
+                r"(?:name\s+of\s+mother|name\s+of\s+mothe|"
+                r"mother(?:'s)?\s+name)", back)
             data["spouse"] = self._extract_back_field(
                 r"(?:name\s+of\s+spouse|spouse(?:'s)?\s+name)", back)
             log_event("PASSPORT_READER", "BACK_PAGE_FIELDS_EXTRACTED", db=self.db,

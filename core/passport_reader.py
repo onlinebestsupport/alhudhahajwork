@@ -358,13 +358,32 @@ def _ocr_pdf_pages(path: Path) -> list[tuple[str, str]]:
 def _ocr_mixed_files(paths: list[Path]) -> list[tuple[str, str]]:
     chunks, page_index = [], 0
     for source in paths:
-        if source.suffix.lower() == ".pdf":
-            source_chunks = _ocr_pdf_pages(source)
-        else:
-            source_chunks = [("image_1", _ocr_image(source))]
+        try:
+            if source.suffix.lower() == ".pdf":
+                source_chunks = _ocr_pdf_pages(source)
+            else:
+                source_chunks = [("image_1", _ocr_image(source))]
+            log_event("PASSPORT_READER", "OCR_SOURCE_COMPLETED",
+                      source_type=source.suffix.lower().lstrip("."),
+                      source_name=source.name[:120],
+                      page_count=len(source_chunks))
+        except Exception as ex:
+            log_exception("PASSPORT_READER", "OCR_SOURCE_FAILED", ex,
+                          source_type=source.suffix.lower().lstrip("."),
+                          source_name=source.name[:120])
+            continue
         for _, text in source_chunks:
             page_index += 1
             chunks.append((f"page_{page_index}", text))
+            upper = str(text or "").upper()
+            log_event("PASSPORT_READER", "OCR_PAGE_COMPLETED",
+                      page=f"page_{page_index}",
+                      characters=len(str(text or "")),
+                      label_hits=sum(1 for keyword in _KEYWORDS
+                                     if keyword in upper),
+                      mrz_line_hits=sum(1 for line in str(text or "").splitlines()
+                                        if _MRZ_LINE_RE.fullmatch(
+                                            re.sub(r"[^A-Z0-9<]", "", line.upper()))))
     return chunks
 
 
@@ -412,6 +431,11 @@ def read_passport(traveler: dict, path: Path, page_paths=None) -> dict:
         text = "\n".join(text for _, text in page_texts)
         parsed = parse_mrz(text)
         row.update(parsed)
+        log_event("PASSPORT_READER", "MRZ_REVIEW_DECISION",
+                  traveler_id=row["traveler_id"], pages=len(page_texts),
+                  mrz_valid=bool(parsed.get("mrz_valid")),
+                  review_required=bool(parsed.get("review_required")),
+                  review_reason=str(parsed.get("review_reason") or "")[:180])
 
         if str(row.get("nationality") or "") == "1ND":
             row["nationality"] = "IND"
@@ -443,6 +467,11 @@ def read_passport(traveler: dict, path: Path, page_paths=None) -> dict:
                 f"--- {label.upper()} ---\n{text[:6000]}"
                 for label, text in page_texts
             )
+            log_event("PASSPORT_READER", "PAGE_ASSIGNMENT_COMPLETE",
+                      traveler_id=row["traveler_id"], page_count=len(page_texts),
+                      front_read=bool(row["front_page_ocr"]),
+                      back_read=bool(row["back_page_ocr"]),
+                      last_page_read=bool(row["last_page_ocr"]))
         row["status"] = "MRZ_OK" if parsed.get("mrz_valid") else "REVIEW"
         if not parsed.get("mrz_valid"):
             row["review_required"] = True
@@ -460,6 +489,9 @@ def scan_travelers(travelers: list[dict], data_dir=None) -> list[dict]:
         files = discover_passport_files(traveler, data_dir)
         if not files:
             missing_count += 1
+            log_event("PASSPORT_READER", "TRAVELER_SCAN_SKIPPED",
+                      traveler_id=_clean(traveler.get("id")),
+                      reason="no_passport_files")
             rows.append({
                 "traveler_id": _clean(traveler.get("id")),
                 "traveler_name": " ".join(
