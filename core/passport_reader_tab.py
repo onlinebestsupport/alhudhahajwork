@@ -172,6 +172,11 @@ class PassportReaderTab:
     def __init__(self, page: ft.Page, db, current_user):
         self.page, self.db, self.current_user = page, db, current_user
         log_event("PASSPORT_READER", "INIT_START", db=self.db)
+        
+        # Initialize File Picker for local folder browsing
+        self.file_picker = ft.FilePicker(on_result=self._on_directory_selected)
+        self.page.overlay.append(self.file_picker)
+
         self.rows = []
         self.local_rows = []
         self.travelers = []
@@ -194,8 +199,7 @@ class PassportReaderTab:
         self._load_traveler_choices()
 
         self.table = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, expand=True)
-        self.local_table = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO,
-                                      expand=True)
+        self.local_table = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, expand=True)
         self.status = ft.Text(
             "No scan run yet. Results are read-only until reviewed.",
             size=11, color="#475569")
@@ -211,6 +215,22 @@ class PassportReaderTab:
 
     def build(self):
         return self.root
+
+    def _on_directory_selected(self, e: ft.FilePickerResultEvent):
+        if e.path:
+            self.local_folder_path.value = e.path
+            try:
+                self.local_folder_path.update()
+            except Exception:
+                pass
+
+    def _pick_folder(self, e):
+        try:
+            self.file_picker.get_directory_path(dialog_title="Select Folder")
+        except Exception as ex:
+            log_exception("PASSPORT_READER", "BROWSE_FAILED", ex, db=self.db)
+            self.local_status.value = "Browse is not supported in this web environment. Please type the path manually."
+            self._local_status_update()
 
     def refresh(self):
         try:
@@ -372,6 +392,7 @@ class PassportReaderTab:
 
         self._local_panel = self._build_local_panel()
 
+        # FIX: Wrap the entire results panel in an expanding, scrolling Column
         self._results_panel = ft.Column([
             ft.Row([
                 self._button("CSV", self._icon("DOWNLOAD"), "#0f766e",
@@ -384,11 +405,8 @@ class PassportReaderTab:
                              "#b91c1c", lambda e: self.export("pdf")),
             ], wrap=True, spacing=6),
             self.status,
-            ft.Container(content=self.table, height=360,
-                         bgcolor="#ffffff",
-                         border=ft.Border.all(1, "#cbd5e1"),
-                         padding=6),
-        ], spacing=8, scroll=ft.ScrollMode.AUTO)
+            ft.Container(content=self.table, expand=True),
+        ], spacing=8, scroll=ft.ScrollMode.AUTO, expand=True)
 
         for key, label in _SUBTAB_ITEMS:
             chip = ft.Container(
@@ -413,7 +431,7 @@ class PassportReaderTab:
             ft.Row([header], wrap=True),
             subtab_row,
             self.subtab_content,
-        ], spacing=8, scroll=ft.ScrollMode.AUTO),
+        ], spacing=8, scroll=ft.ScrollMode.AUTO, expand=True),
             padding=12, bgcolor="#ffffff", expand=True)
         log_event("PASSPORT_READER", "BUILD_COMPLETE", db=self.db)
         return root
@@ -428,9 +446,13 @@ class PassportReaderTab:
                 "folder, then reads them all at once. Downloads below are "
                 "separate from the traveler results.", size=11,
                 color="#64748b"),
+            # FIX: Added Browse button here
             ft.ResponsiveRow([
                 ft.Container(content=self.local_folder_path,
-                             col={"xs": 12, "md": 9}),
+                             col={"xs": 12, "md": 6}),
+                ft.Container(
+                    content=self._button("Browse", self._icon("FOLDER", "SEARCH"), "#475569", self._pick_folder),
+                    col={"xs": 12, "md": 3}),
                 ft.Container(
                     content=self._button("Verify Files",
                                          self._icon("CHECK_CIRCLE", "CHECK"),
@@ -456,11 +478,8 @@ class PassportReaderTab:
                              "#b91c1c", self._clear_local),
             ], wrap=True, spacing=6),
             self.local_status,
-            ft.Container(content=self.local_table, height=360,
-                         bgcolor="#ffffff",
-                         border=ft.Border.all(1, "#cbd5e1"),
-                         padding=6),
-        ], spacing=8, scroll=ft.ScrollMode.AUTO)
+            ft.Container(content=self.local_table, expand=True),
+        ], spacing=8, scroll=ft.ScrollMode.AUTO, expand=True)
 
     def _clean_ocr_noise(self, text):
         """Remove leading/trailing garbage like 'aj', 'ea', 'rie', 'ie', 'AG', 'Cos:', 'uk', 'totes'."""
@@ -495,11 +514,11 @@ class PassportReaderTab:
         """Extract every single field. Prioritizes MRZ for accuracy."""
         front = strip_mrz_text(row.get("front_page_ocr") or row.get("page_1_ocr") or "")
         back = strip_mrz_text(row.get("back_page_ocr") or row.get("page_2_ocr") or "")
-
+        
         # 1. Base Data (Prioritize MRZ values)
         data = {
             "traveler": row.get("traveler_name") or row.get("traveler_id"),
-            "type": row.get("document_code") or "P",
+            "type": row.get("document_code") or "P", 
             "code": row.get("issuing_country") or "IND",
             "nationality": "INDIAN" if str(row.get("nationality", "")) == "IND" else (row.get("nationality") or "INDIAN"),
             "passport_no": row.get("passport_no") or "",
@@ -526,7 +545,7 @@ class PassportReaderTab:
         if front:
             # Strip all non-letters to find mangled names
             clean_front = re.sub(r'[^A-Z]', '', front.upper())
-
+            
             if "TAMILNADU" in clean_front:
                 data["place_of_birth"] = "TAMIL NADU"
             elif "KERALA" in clean_front:
@@ -542,18 +561,18 @@ class PassportReaderTab:
             # Standard label search if cleaned fails
             if not data["place_of_birth"]:
                 m = re.search(r"(?:Place of Birth|Birth)[^\n]*\n\s*([A-Za-z][A-Za-z\s,]+)", front, re.IGNORECASE)
-                if m:
+                if m: 
                     pob = self._clean_ocr_noise(m.group(1))
                     if len(pob) > 5 and "tae" not in pob.lower():
                         data["place_of_birth"] = pob
-
+            
             if not data["place_of_issue"]:
                 m = re.search(r"(?:Place of Issu|Place of Iss)[^\n]*\n\s*([A-Za-z][A-Za-z\s,]+)", front, re.IGNORECASE)
                 if m: data["place_of_issue"] = self._clean_ocr_noise(m.group(1))
 
             dates = re.findall(r"\b(\d{2})[/-](\d{2})[/-](\d{4})\b", front)
-            parsed_dates = list(dict.fromkeys([f"{d}/{m}/{y}" for d, m, y in dates]))
-
+            parsed_dates = list(dict.fromkeys([f"{d}/{m}/{y}" for d, m, y in dates])) 
+            
             if len(parsed_dates) >= 2:
                 try:
                     sorted_dates = sorted(parsed_dates, key=lambda d: datetime.strptime(d, "%d/%m/%Y"))
@@ -595,13 +614,13 @@ class PassportReaderTab:
                     break
                 if capturing:
                     addr_lines.append(line)
-
+            
             if addr_lines:
                 data["address"] = self._clean_ocr_noise(", ".join(addr_lines))
 
             m = re.search(r"([A-Z]\d{7})\s+(\d{2}/\d{2}/\d{4})\s+([A-Z]+)", back)
             if m: data["old_passport"] = f"{m.group(1)} {m.group(2)} {m.group(3)}"
-
+            
             m = re.search(r"(MA\d{10,})", back)
             if m: data["file_no"] = m.group(1)
 
@@ -627,7 +646,7 @@ class PassportReaderTab:
         status = str(row.get("status", ""))
         color = _STATUS_COLOR.get(status, "#b91c1c")
         data = self._get_all_fields(row)
-
+        
         values = [
             ("Traveler", data["traveler"]),
             ("Type", data["type"]),
@@ -675,9 +694,9 @@ class PassportReaderTab:
 
     def _render_rows(self, rows, table):
         table.controls.clear()
-        headers = ["Traveler", "Type", "Code", "Natl", "Passport No", "Surname",
-                   "Given Name(s)", "DOB", "Sex", "Place of Birth", "Place of Issue",
-                   "Date of Issue", "Expiry", "MRZ", "Barcode", "Father", "Mother",
+        headers = ["Traveler", "Type", "Code", "Natl", "Passport No", "Surname", 
+                   "Given Name(s)", "DOB", "Sex", "Place of Birth", "Place of Issue", 
+                   "Date of Issue", "Expiry", "MRZ", "Barcode", "Father", "Mother", 
                    "Spouse", "Address", "Old Passport", "File No", "Status"]
         if self._is_mobile():
             table.controls.append(ft.Text(
@@ -769,9 +788,9 @@ class PassportReaderTab:
         self.status.value = (f"Reading {len(targets)} traveler passport "
                              "folder(s) in the background…")
         self._status_update()
-
+        
         self._set_subtab("results")
-
+        
         log_event("PASSPORT_READER", "SCAN_START", db=self.db,
                   selected_traveler=selected_id or "ALL",
                   traveler_count=len(targets))
@@ -1045,16 +1064,16 @@ class PassportReaderTab:
             PageBreak,
         )
         styles = getSampleStyleSheet()
-
+        
         styleN = ParagraphStyle(name='Normal', fontSize=6, leading=7, wordWrap='CJK')
         styleH = ParagraphStyle(name='Heading', fontSize=6, leading=7, fontName='Helvetica-Bold', wordWrap='CJK')
-
+        
         doc = SimpleDocTemplate(str(path), pagesize=landscape(A3),
                                 leftMargin=8 * mm, rightMargin=8 * mm,
                                 topMargin=8 * mm, bottomMargin=8 * mm)
         page_w, _ = landscape(A3)
         usable = page_w - 16 * mm
-
+        
         col_defs = [
             ("Traveler", "traveler"),
             ("Type", "type"),
@@ -1079,7 +1098,7 @@ class PassportReaderTab:
             ("File No", "file_no"),
             ("Status", "status")
         ]
-
+                  
         weights = [10, 2, 3, 3, 5, 6, 6, 4, 2, 8, 5, 5, 5, 12, 5, 6, 6, 6, 10, 6, 5, 3]
         total_weight = sum(weights)
         col_widths = [(w / total_weight) * usable for w in weights]
@@ -1091,13 +1110,13 @@ class PassportReaderTab:
             for label, key in col_defs:
                 val = str(d.get(key, "") or "")
                 val = val.encode('ascii', 'ignore').decode('ascii')
-
+                
                 escaped_val = xml_escape(val).replace("\n", "<br/>")
                 row_data.append(Paragraph(escaped_val, styleN))
             data.append(row_data)
 
         header_row = [Paragraph(f"<b>{lbl}</b>", styleH) for lbl, _ in col_defs]
-
+            
         table = LongTable([header_row] + data, repeatRows=1, colWidths=col_widths)
         table.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
@@ -1107,7 +1126,7 @@ class PassportReaderTab:
             ("ROWBACKGROUNDS", (0, 1), (-1, -1),
              [colors.white, colors.HexColor("#f8fafc")]),
         ]))
-
+        
         story = [
             Paragraph("Passport Reader — Field Extraction Summary", styles["Title"]),
             Paragraph(
