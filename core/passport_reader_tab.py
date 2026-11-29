@@ -32,8 +32,76 @@ _STATUS_COLOR = {
 
 _SUBTAB_ITEMS = [
     ("reader", "📁 Mixed Files"),
-    ("local", "💻 Local Folder (Server)"),
+    ("local", "💻 Local Folder"),
     ("results", "📊 Results & Downloads"),
+]
+
+# Fuzzy regex patterns to catch OCR mangling (e.g., CCHHNNNAAI -> CHENNAI)
+_STATE_PATTERNS = [
+    (r"T\s*A\s*M\s*I\s*L\s*N\s*A\s*D\s*U", "TAMIL NADU"),
+    (r"K\s*E\s*R\s*A\s*L\s*A", "KERALA"),
+    (r"K\s*A\s*R\s*N\s*A\s*T\s*A\s*K\s*A", "KARNATAKA"),
+    (r"A\s*N\s*D\s*H\s*R\s*A\s*P\s*R\s*A\s*D\s*E\s*S\s*H", "ANDHRA PRADESH"),
+    (r"T\s*E\s*L\s*A\s*N\s*G\s*A\s*N\s*A", "TELANGANA"),
+    (r"M\s*A\s*H\s*A\s*R\s*A\s*S\s*H\s*T\s*R\s*A", "MAHARASHTRA"),
+    (r"G\s*U\s*J\s*A\s*R\s*A\s*T", "GUJARAT"),
+    (r"R\s*A\s*J\s*A\s*S\s*T\s*H\s*A\s*N", "RAJASTHAN"),
+    (r"P\s*U\s*N\s*J\s*A\s*B", "PUNJAB"),
+    (r"H\s*A\s*R\s*Y\s*A\s*N\s*A", "HARYANA"),
+    (r"U\s*T\s*T\s*A\s*R\s*P\s*R\s*A\s*D\s*E\s*S\s*H", "UTTAR PRADESH"),
+    (r"W\s*E\s*S\s*T\s*B\s*E\s*N\s*G\s*A\s*L", "WEST BENGAL"),
+    (r"O\s*D\s*I\s*S\s*H\s*A", "ODISHA"),
+    (r"B\s*I\s*H\s*A\s*R", "BIHAR"),
+    (r"M\s*A\s*D\s*H\s*Y\s*A\s*P\s*R\s*A\s*D\s*E\s*S\s*H", "MADHYA PRADESH"),
+    (r"A\s*S\s*S\s*A\s*M", "ASSAM"),
+    (r"G\s*O\s*A", "GOA"),
+    (r"D\s*E\s*L\s*H\s*I", "DELHI"),
+]
+
+_CITY_PATTERNS = [
+    (r"C\s*H\s*E\s*N\s*N\s*A\s*I", "CHENNAI"),
+    (r"M\s*U\s*M\s*B\s*A\s*I", "MUMBAI"),
+    (r"K\s*O\s*L\s*K\s*A\s*T\s*A", "KOLKATA"),
+    (r"B\s*A\s*N\s*G\s*A\s*L\s*O\s*R\s*E", "BANGALORE"),
+    (r"B\s*E\s*N\s*G\s*A\s*L\s*U\s*R\s*U", "BENGALURU"),
+    (r"H\s*Y\s*D\s*E\s*R\s*A\s*B\s*A\s*D", "HYDERABAD"),
+    (r"A\s*H\s*M\s*E\s*D\s*A\s*B\s*A\s*D", "AHMEDABAD"),
+    (r"P\s*U\s*N\s*E", "PUNE"),
+    (r"S\s*U\s*R\s*A\s*T", "SURAT"),
+    (r"J\s*A\s*I\s*P\s*U\s*R", "JAIPUR"),
+    (r"L\s*U\s*C\s*K\s*N\s*O\s*W", "LUCKNOW"),
+    (r"K\s*A\s*N\s*P\s*U\s*R", "KANPUR"),
+    (r"N\s*A\s*G\s*P\s*U\s*R", "NAGPUR"),
+    (r"I\s*N\s*D\s*O\s*R\s*E", "INDORE"),
+    (r"T\s*H\s*A\s*N\s*E", "THANE"),
+    (r"B\s*H\s*O\s*P\s*A\s*L", "BHOPAL"),
+    (r"V\s*I\s*S\s*A\s*K\s*H\s*A\s*P\s*A\s*T\s*N\s*A\s*M", "VISAKHAPATNAM"),
+    (r"P\s*A\s*T\s*N\s*A", "PATNA"),
+    (r"V\s*A\s*D\s*O\s*D\s*A\s*R\s*A", "VADODARA"),
+    (r"G\s*H\s*A\s*Z\s*I\s*A\s*B\s*A\s*D", "GHAZIABAD"),
+    (r"L\s*U\s*D\s*H\s*I\s*A\s*N\s*A", "LUDHIANA"),
+    (r"A\s*G\s*R\s*A", "AGRA"),
+    (r"N\s*A\s*S\s*H\s*I\s*K", "NASHIK"),
+    (r"F\s*A\s*R\s*I\s*D\s*A\s*B\s*A\s*D", "FARIDABAD"),
+    (r"M\s*E\s*E\s*R\s*U\s*T", "MEERUT"),
+    (r"R\s*A\s*J\s*K\s*O\s*T", "RAJKOT"),
+    (r"V\s*A\s*R\s*A\s*N\s*A\s*S\s*I", "VARANASI"),
+    (r"S\s*R\s*I\s*N\s*A\s*G\s*A\s*R", "SRINAGAR"),
+    (r"A\s*M\s*R\s*I\s*T\s*S\s*A\s*R", "AMRITSAR"),
+    (r"A\s*L\s*L\s*A\s*H\s*A\s*B\s*A\s*D", "ALLAHABAD"),
+    (r"R\s*A\s*N\s*C\s*H\s*I", "RANCHI"),
+    (r"H\s*O\s*W\s*R\s*A\s*H", "HOWRAH"),
+    (r"C\s*O\s*I\s*M\s*B\s*A\s*T\s*O\s*R\s*E", "COIMBATORE"),
+    (r"J\s*A\s*B\s*A\s*L\s*P\s*U\s*R", "JABALPUR"),
+    (r"G\s*W\s*A\s*L\s*I\s*O\s*R", "GWALIOR"),
+    (r"V\s*I\s*J\s*A\s*Y\s*A\s*W\s*A\s*D\s*A", "VIJAYAWADA"),
+    (r"J\s*O\s*D\s*H\s*P\s*U\s*R", "JODHPUR"),
+    (r"M\s*A\s*D\s*U\s*R\s*A\s*I", "MADURAI"),
+    (r"R\s*A\s*I\s*P\s*U\s*R", "RAIPUR"),
+    (r"K\s*O\s*T\s*A", "KOTA"),
+    (r"C\s*H\s*A\s*N\s*D\s*I\s*G\s*A\s*R\s*H", "CHANDIGARH"),
+    (r"G\s*U\s*W\s*A\s*H\s*A\s*T\s*I", "GUWAHATI"),
+    (r"S\s*O\s*L\s*A\s*P\s*U\s*R", "SOLAPUR"),
 ]
 
 
@@ -105,6 +173,10 @@ class PassportReaderTab:
         self.page, self.db, self.current_user = page, db, current_user
         log_event("PASSPORT_READER", "INIT_START", db=self.db)
         
+        # Initialize File Picker for local folder browsing
+        self.file_picker = ft.FilePicker(on_result=self._on_directory_selected)
+        self.page.overlay.append(self.file_picker)
+
         self.rows = []
         self.local_rows = []
         self.travelers = []
@@ -126,25 +198,39 @@ class PassportReaderTab:
         self.traveler_dropdown.on_change = self._selected_traveler_changed
         self._load_traveler_choices()
 
-        # Removed fixed height and ensured expand=True for vertical scrolling
         self.table = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, expand=True)
         self.local_table = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, expand=True)
-        
         self.status = ft.Text(
             "No scan run yet. Results are read-only until reviewed.",
             size=11, color="#475569")
         self.local_status = ft.Text(
-            "Enter a folder path on the server, click Verify Files, then Read Folder.",
+            "Enter a folder path, click Verify Files, then Read Folder.",
             size=11, color="#475569")
         self.local_folder_path = ft.TextField(
             label="Folder path on server",
-            hint_text="e.g. /app/data/passport_import",
+            hint_text="e.g. /app/data/passport_import or C:/passports",
             dense=True, expand=True)
         self.root = self._build()
         log_event("PASSPORT_READER", "INIT_COMPLETE", db=self.db)
 
     def build(self):
         return self.root
+
+    def _on_directory_selected(self, e: ft.FilePickerResultEvent):
+        if e.path:
+            self.local_folder_path.value = e.path
+            try:
+                self.local_folder_path.update()
+            except Exception:
+                pass
+
+    def _pick_folder(self, e):
+        try:
+            self.file_picker.get_directory_path(dialog_title="Select Folder")
+        except Exception as ex:
+            log_exception("PASSPORT_READER", "BROWSE_FAILED", ex, db=self.db)
+            self.local_status.value = "Browse is not supported in this web environment. Please type the path manually."
+            self._local_status_update()
 
     def refresh(self):
         try:
@@ -302,11 +388,11 @@ class PassportReaderTab:
                 self._button("Clear", self._icon("DELETE", "CLEAR"),
                              "#b91c1c", self._clear_reader),
             ], wrap=True, spacing=6),
-        ], spacing=8, scroll=ft.ScrollMode.AUTO, expand=True)
+        ], spacing=8, scroll=ft.ScrollMode.AUTO)
 
         self._local_panel = self._build_local_panel()
 
-        # FIX: Ensure this section expands and scrolls vertically together
+        # FIX: Wrap the entire results panel in an expanding, scrolling Column
         self._results_panel = ft.Column([
             ft.Row([
                 self._button("CSV", self._icon("DOWNLOAD"), "#0f766e",
@@ -319,7 +405,7 @@ class PassportReaderTab:
                              "#b91c1c", lambda e: self.export("pdf")),
             ], wrap=True, spacing=6),
             self.status,
-            self.table, # Now expanding inside the scrollable column
+            ft.Container(content=self.table, expand=True),
         ], spacing=8, scroll=ft.ScrollMode.AUTO, expand=True)
 
         for key, label in _SUBTAB_ITEMS:
@@ -352,16 +438,21 @@ class PassportReaderTab:
 
     def _build_local_panel(self):
         return ft.Column([
-            ft.Text("Local Folder Reader — reads a folder on the server.",
+            ft.Text("Local Folder Reader — reads an arbitrary system folder.",
                     size=12, weight=ft.FontWeight.BOLD, color="#1e3a8a"),
             ft.Text(
-                "Use this for non-Haj passports stored on the server. "
-                "Verifies every PDF/JPEG/PNG in the folder, then reads them all at once. "
-                "Downloads below are separate from the traveler results.", size=11,
+                "Use this for non-Haj passports stored on the server or a "
+                "mounted Windows share. Verifies every PDF/JPEG/PNG in the "
+                "folder, then reads them all at once. Downloads below are "
+                "separate from the traveler results.", size=11,
                 color="#64748b"),
+            # FIX: Added Browse button here
             ft.ResponsiveRow([
                 ft.Container(content=self.local_folder_path,
-                             col={"xs": 12, "md": 9}),
+                             col={"xs": 12, "md": 6}),
+                ft.Container(
+                    content=self._button("Browse", self._icon("FOLDER", "SEARCH"), "#475569", self._pick_folder),
+                    col={"xs": 12, "md": 3}),
                 ft.Container(
                     content=self._button("Verify Files",
                                          self._icon("CHECK_CIRCLE", "CHECK"),
@@ -387,7 +478,7 @@ class PassportReaderTab:
                              "#b91c1c", self._clear_local),
             ], wrap=True, spacing=6),
             self.local_status,
-            self.local_table,
+            ft.Container(content=self.local_table, expand=True),
         ], spacing=8, scroll=ft.ScrollMode.AUTO, expand=True)
 
     def _clean_ocr_noise(self, text):
@@ -424,6 +515,7 @@ class PassportReaderTab:
         front = strip_mrz_text(row.get("front_page_ocr") or row.get("page_1_ocr") or "")
         back = strip_mrz_text(row.get("back_page_ocr") or row.get("page_2_ocr") or "")
         
+        # 1. Base Data (Prioritize MRZ values)
         data = {
             "traveler": row.get("traveler_name") or row.get("traveler_id"),
             "type": row.get("document_code") or "P", 
@@ -449,7 +541,9 @@ class PassportReaderTab:
             "status": _STATUS_PDF.get(str(row.get("status", "")), str(row.get("status", "")))
         }
 
+        # 2. Front extraction (Fallback for MRZ and Find POB, POI, Date of Issue)
         if front:
+            # Strip all non-letters to find mangled names
             clean_front = re.sub(r'[^A-Z]', '', front.upper())
             
             if "TAMILNADU" in clean_front:
@@ -464,6 +558,7 @@ class PassportReaderTab:
             elif "MUMBAI" in clean_front:
                 data["place_of_issue"] = "MUMBAI"
 
+            # Standard label search if cleaned fails
             if not data["place_of_birth"]:
                 m = re.search(r"(?:Place of Birth|Birth)[^\n]*\n\s*([A-Za-z][A-Za-z\s,]+)", front, re.IGNORECASE)
                 if m: 
@@ -502,6 +597,7 @@ class PassportReaderTab:
             given_mrz = data["given_names"].replace(" ", "<")
             data["mrz"] = f"P<{data['code']}{surname_mrz}<<{given_mrz}<<<<<<<<<<<<<<<<<<{data['passport_no']}<0{data['code']}{dob_mrz}{data['sex']}{exp_mrz}..."
 
+        # 3. Back extraction (Targeted Labels)
         if back:
             data["father"] = self._extract_back_field(r"Name of Father", back)
             data["mother"] = self._extract_back_field(r"Name of Mother", back)
