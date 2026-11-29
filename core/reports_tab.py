@@ -45,6 +45,16 @@ try:
 except ImportError:
     PassportReaderTab = None
 
+try:
+    from core.users_tab import _user_has_permission
+except ImportError:
+    _user_has_permission = None
+
+try:
+    from core.runtime_logging import log_event
+except ImportError:
+    log_event = None
+
 
 TYPING_GUARD_SECONDS = 3.0
 
@@ -404,16 +414,22 @@ class ReportsTab(ft.Column):
 
     def _has_passport_reader_permission(self):
         user = self.current_user or {}
-        role = str(user.get("role", "")).strip().lower()
-        if role in {"super_admin", "admin", "staff"} and not user.get("permissions"):
-            return True
+        role = str(user.get("role", "") or "").strip().lower()
         raw = user.get("permissions", "")
         if isinstance(raw, (list, set, tuple, frozenset)):
-            return "manage_passport_reader" in raw
-        return "manage_passport_reader" in {
-            item.strip() for item in str(raw or "").split("|")
-            if item.strip()
-        }
+            permission_format = "collection"
+        else:
+            text = str(raw or "").strip()
+            permission_format = ("empty" if not text else
+                                 "json" if text.startswith("[") else
+                                 "pipe_delimited")
+        allowed = bool(_user_has_permission and _user_has_permission(
+            user, "manage_passport_reader"))
+        if log_event is not None:
+            log_event("REPORTS", "PASSPORT_PERMISSION_RESOLVED", db=self.db,
+                      role=role, permission_format=permission_format,
+                      allowed=allowed)
+        return allowed
 
     def _build_passport_reader_tab(self):
         """Expose Passport Reader under Reports without bypassing its permission."""
