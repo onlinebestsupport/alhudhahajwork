@@ -433,11 +433,19 @@ class PassportReaderTab:
 
     def select_device_files(self, e=None):
         """Upload mixed passport files selected on the current device."""
+        log_event("PASSPORT_READER", "DEVICE_PICKER_OPEN_REQUESTED", db=self.db)
         async def _pick():
             try:
-                files = await self.file_picker.pick_files(
-                    allow_multiple=True, with_data=True,
-                    allowed_extensions=["pdf", "jpg", "jpeg", "png"])
+                try:
+                    files = await self.file_picker.pick_files(
+                        allow_multiple=True, with_data=True,
+                        allowed_extensions=["pdf", "jpg", "jpeg", "png"])
+                except TypeError:
+                    # Older Flet web clients reject with_data. The second
+                    # call still opens the native Safari/Chrome chooser.
+                    files = await self.file_picker.pick_files(
+                        allow_multiple=True,
+                        allowed_extensions=["pdf", "jpg", "jpeg", "png"])
                 if not files:
                     self.local_status.value = "No files selected."
                     self._local_status_update()
@@ -504,13 +512,29 @@ class PassportReaderTab:
         return " ".join(parts)
 
     def _extract_back_field(self, label, text):
-        """Helper to find text on the next line or the same line after a label."""
-        m = re.search(rf"{label}[^\n]*\n\s*([A-Z][A-Z\s]+)", text, re.IGNORECASE)
-        if m:
-            return self._clean_ocr_noise(m.group(1))
-        m = re.search(rf"{label}[^A-Z\n]*([A-Z][A-Z\s]+)", text, re.IGNORECASE)
-        if m:
-            return self._clean_ocr_noise(m.group(1))
+        """Read a back-page field without swallowing the next label line."""
+        lines = [re.sub(r"\s+", " ", str(line or "")).strip()
+                 for line in str(text or "").splitlines()]
+        lines = [line for line in lines if line]
+        for index, line in enumerate(lines):
+            match = re.search(label, line, re.IGNORECASE)
+            if not match:
+                continue
+            # Some scans place the value after ':' or '-' on the same line.
+            remainder = re.sub(r"^[\s:;,.\-]+", "", line[match.end():]).strip()
+            if remainder and not re.search(r"\b(?:name|address|pin|old|file|mother|father|spouse)\b", remainder, re.IGNORECASE):
+                value = remainder
+            else:
+                value = ""
+                for candidate in lines[index + 1:index + 4]:
+                    if re.search(r"\b(?:name\s+of|address|pin|old\s+passport|file\s+no|mother|father|spouse)\b", candidate, re.IGNORECASE):
+                        break
+                    value = candidate
+                    break
+            value = re.sub(r"[^A-Za-z .'-]", " ", value)
+            value = self._clean_ocr_noise(re.sub(r"\s+", " ", value))
+            if len(value.replace(" ", "")) >= 2:
+                return value
         return ""
 
     def _get_all_fields(self, row):
@@ -597,9 +621,16 @@ class PassportReaderTab:
             data["mrz"] = f"P<{data['code']}{surname_mrz}<<{given_mrz}<<<<<<<<<<<<<<<<<<{data['passport_no']}<0{data['code']}{dob_mrz}{data['sex']}{exp_mrz}..."
 
         if back:
-            data["father"] = self._extract_back_field(r"Name of Father", back)
-            data["mother"] = self._extract_back_field(r"Name of Mother", back)
-            data["spouse"] = self._extract_back_field(r"Name of Spouse", back)
+            data["father"] = self._extract_back_field(
+                r"(?:name\s+of\s+father|father(?:'s)?\s+name)", back)
+            data["mother"] = self._extract_back_field(
+                r"(?:name\s+of\s+mother|mother(?:'s)?\s+name)", back)
+            data["spouse"] = self._extract_back_field(
+                r"(?:name\s+of\s+spouse|spouse(?:'s)?\s+name)", back)
+            log_event("PASSPORT_READER", "BACK_PAGE_FIELDS_EXTRACTED", db=self.db,
+                      father_found=bool(data["father"]),
+                      mother_found=bool(data["mother"]),
+                      spouse_found=bool(data["spouse"]))
 
             lines = [l.strip() for l in back.splitlines() if l.strip()]
             addr_lines = []

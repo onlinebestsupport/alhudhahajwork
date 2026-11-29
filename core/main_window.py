@@ -37,12 +37,6 @@ except ImportError:
     TravelersTab = None
 
 try:
-    from core.passport_reader_tab import PassportReaderTab
-except ImportError as _e:
-    print(f"[IMPORT] core.passport_reader_tab failed: {_e}")
-    PassportReaderTab = None
-
-try:
     from core.batches_tab import BatchesTab
 except ImportError:
     BatchesTab = None
@@ -526,8 +520,6 @@ class MainWindowView:
              "view_dashboard",   DashboardTab),
             ("👥 Travelers", ft.Icons.PEOPLE,    "travelers_tab",
              "manage_travelers", TravelersTab),
-            ("🛂 Passport Reader", getattr(ft.Icons, "DOCUMENT_SCANNER", ft.Icons.DESCRIPTION),
-             "passport_reader_tab", "manage_passport_reader", PassportReaderTab),
             ("📦 Batches",   ft.Icons.INVENTORY, "batches_tab",
              "manage_batches",   BatchesTab),
             ("💰 Payments",  ft.Icons.PAYMENTS,  "payments_tab",
@@ -736,7 +728,7 @@ class MainWindowView:
 
     def refresh_all(self):
         log_event("MAIN", "REFRESH_ALL_START", db=self.db)
-        for name in ('dashboard_tab', 'travelers_tab', 'passport_reader_tab', 'batches_tab',
+        for name in ('dashboard_tab', 'travelers_tab', 'batches_tab',
                      'payments_tab', 'receipts_tab', 'invoices_tab',
                      'reports_tab', 'users_tab', 'frontpage_tab',
                      'backup_tab', 'data_admin_tab', 'system_test_tab'):
