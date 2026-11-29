@@ -43,7 +43,8 @@ _MRZ_LINE_RE = re.compile(r"^[A-Z0-9<]{30,}$")
 
 _KEYWORDS = [
     "EMIGRATION", "FATHER", "MOTHER", "ADDRESS", "PIN", "REPUBLIC",
-    "INDIA", "SURNAME", "BIRTH", "PASSPORT", "NATIONALITY", "GUARDIAN"
+    "INDIA", "SURNAME", "GIVEN", "DATE", "BIRTH", "PASSPORT",
+    "NATIONALITY", "GUARDIAN", "SEX", "PLACE", "ISSUE", "EXPIRY"
 ]
 
 
@@ -208,7 +209,6 @@ def parse_mrz(text: str) -> dict:
                 line2[:10] + line2[13:20] + line2[21:43], line2[43]),
             "nationality": nationality in _ISO3_CODES,
             "issuing_country": issuing_country in _ISO3_CODES,
-            "nat_eq_issuing": (nationality == issuing_country),
             "names": bool(surname) and bool(given)
                      and not re.search(r"([A-Z])\1{3,}", surname + given),
         }
@@ -248,12 +248,17 @@ def _enhance_image(image):
 
 def _run_ocr(img, pytesseract):
     enhanced = _enhance_image(img)
+    # Keep both sparse and block layouts. Passport biodata pages often have
+    # two columns, while phone scans of the same page may look like a block.
     try:
-        full_text = pytesseract.image_to_string(
+        sparse_text = pytesseract.image_to_string(
+            enhanced, lang="eng", config="--oem 3 --psm 11", timeout=90)
+        block_text = pytesseract.image_to_string(
             enhanced, lang="eng", config="--oem 3 --psm 6", timeout=90)
     except Exception as ex:
         log_exception("PASSPORT_READER", "OCR_FULL_FAILED", ex)
-        full_text = ""
+        sparse_text = ""
+        block_text = ""
     crop = enhanced.crop((0, int(enhanced.height * 0.60),
                           enhanced.width, enhanced.height))
     try:
@@ -265,7 +270,20 @@ def _run_ocr(img, pytesseract):
     except Exception as ex:
         log_exception("PASSPORT_READER", "OCR_MRZ_FAILED", ex)
         mrz_text = ""
-    return f"{full_text}\n\n[MRZ OCR]\n{mrz_text}"
+    return (f"[PAGE OCR — SPARSE]\n{sparse_text}\n\n"
+            f"[PAGE OCR — BLOCK]\n{block_text}\n\n"
+            f"[MRZ OCR]\n{mrz_text}")
+
+
+def _ocr_quality(text: str) -> int:
+    """Score English passport labels and MRZ-shaped lines, not text length."""
+    upper = str(text or "").upper()
+    score = sum(8 for keyword in _KEYWORDS if keyword in upper)
+    score += sum(20 for line in upper.splitlines()
+                 if _MRZ_LINE_RE.fullmatch(re.sub(r"[^A-Z0-9<]", "", line))
+                 and len(re.sub(r"[^A-Z0-9<]", "", line)) >= 40)
+    score += min(len(re.findall(r"\b[A-Z]{3,}\b", upper)), 20)
+    return score
 
 
 def _ocr_page_image(image) -> str:
@@ -275,38 +293,26 @@ def _ocr_page_image(image) -> str:
         raise RuntimeError(
             "OCR engine unavailable: install pytesseract and tesseract") from ex
 
-    try:
-        osd = pytesseract.image_to_osd(image)
-        match = re.search(r"Rotate: (\d+)", osd)
-        if match:
-            angle = int(match.group(1))
-            if angle == 90:
-                image = image.rotate(-90, expand=True)
-            elif angle == 180:
-                image = image.rotate(180, expand=True)
-            elif angle == 270:
-                image = image.rotate(-270, expand=True)
-    except Exception:
-        pass
-
-    text = _run_ocr(image, pytesseract)
-    
-    if any(k in text.upper() for k in _KEYWORDS) or re.search(r"^[A-Z0-9<]{30,}$", text, re.MULTILINE):
-        return text
-
-    text_180 = _run_ocr(image.rotate(180, expand=True), pytesseract)
-    if any(k in text_180.upper() for k in _KEYWORDS) or re.search(r"^[A-Z0-9<]{30,}$", text_180, re.MULTILINE):
-        return text_180
-
-    text_90 = _run_ocr(image.rotate(-90, expand=True), pytesseract)
-    if any(k in text_90.upper() for k in _KEYWORDS) or re.search(r"^[A-Z0-9<]{30,}$", text_90, re.MULTILINE):
-        return text_90
-
-    text_270 = _run_ocr(image.rotate(-270, expand=True), pytesseract)
-    if any(k in text_270.upper() for k in _KEYWORDS) or re.search(r"^[A-Z0-9<]{30,}$", text_270, re.MULTILINE):
-        return text_270
-
-    return max([text, text_180, text_90, text_270], key=len)
+    # OSD frequently fails on sparse MRZ pages. Always evaluate all four
+    # orientations and choose by passport-label/MRZ quality rather than the
+    # first keyword found in a bad orientation.
+    candidates = []
+    for angle in (0, 90, 180, 270):
+        rotated = image if angle == 0 else image.rotate(angle, expand=True)
+        try:
+            text = _run_ocr(rotated, pytesseract)
+            candidates.append((_ocr_quality(text), len(text), angle, text))
+            log_event("PASSPORT_READER", "OCR_ORIENTATION_RESULT",
+                      angle=angle, quality=_ocr_quality(text), text_length=len(text))
+        except Exception as ex:
+            log_exception("PASSPORT_READER", "OCR_ORIENTATION_FAILED", ex,
+                          angle=angle)
+    if not candidates:
+        return ""
+    _, _, angle, text = max(candidates, key=lambda item: (item[0], item[1]))
+    log_event("PASSPORT_READER", "OCR_ORIENTATION_SELECTED", angle=angle,
+              quality=_ocr_quality(text))
+    return text
 
 
 def _ocr_image(path: Path) -> str:

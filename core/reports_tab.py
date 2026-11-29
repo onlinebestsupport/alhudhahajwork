@@ -40,6 +40,11 @@ try:
 except ImportError:
     SettingsManager = None
 
+try:
+    from core.passport_reader_tab import PassportReaderTab
+except ImportError:
+    PassportReaderTab = None
+
 
 TYPING_GUARD_SECONDS = 3.0
 
@@ -277,6 +282,7 @@ class ReportsTab(ft.Column):
         self._hub_last_refresh = None
 
         self.tabs = None
+        self._passport_reader = None
 
         self._single_search = None
         self._single_photo_circle = None
@@ -368,13 +374,14 @@ class ReportsTab(ft.Column):
     # -----------------------------------------------------------------------------
     def _build(self):
         labels = ["🏠 Hub", "🎯 Custom", "🔎 Traveler",
-                  "📈 Standard", "📸 Photos"]
+                  "📈 Standard", "📸 Photos", "🛂 Passport"]
         views = [
             self._build_reports_hub_tab(),
             self._build_custom_report_tab(),
             self._build_single_traveler_tab(),
             self._build_standard_reports_tab(),
             self._build_photo_viewer_tab(),
+            self._build_passport_reader_tab(),
         ]
         self.tabs = ft.Tabs(
             selected_index=0,
@@ -394,6 +401,47 @@ class ReportsTab(ft.Column):
                                   for v in views]),
                 ]))
         self.controls = [self.tabs]
+
+    def _has_passport_reader_permission(self):
+        user = self.current_user or {}
+        role = str(user.get("role", "")).strip().lower()
+        if role in {"super_admin", "admin", "staff"} and not user.get("permissions"):
+            return True
+        raw = user.get("permissions", "")
+        if isinstance(raw, (list, set, tuple, frozenset)):
+            return "manage_passport_reader" in raw
+        return "manage_passport_reader" in {
+            item.strip() for item in str(raw or "").split("|")
+            if item.strip()
+        }
+
+    def _build_passport_reader_tab(self):
+        """Expose Passport Reader under Reports without bypassing its permission."""
+        if PassportReaderTab is None:
+            return ft.Container(
+                content=ft.Text("Passport Reader unavailable; check Railway logs.",
+                                color=ft.Colors.RED_700), padding=20)
+        if not self._has_passport_reader_permission():
+            return ft.Container(
+                content=ft.Column([
+                    ft.Icon(ft.Icons.LOCK, color=ft.Colors.ORANGE_700),
+                    ft.Text("Passport Reader permission required.",
+                            weight=ft.FontWeight.BOLD),
+                    ft.Text("Ask an administrator to enable Passport Reader in Users.",
+                            size=11),
+                ], horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                   spacing=8), padding=30, alignment=ft.Alignment.CENTER)
+        try:
+            self._passport_reader = PassportReaderTab(
+                self.page_ref, self.db, self.current_user)
+            return self._passport_reader.build()
+        except Exception as ex:
+            print(f"[REPORTS] Passport Reader sub-tab failed: {ex}")
+            traceback.print_exc()
+            return ft.Container(
+                content=ft.Text(f"Passport Reader failed: {ex}",
+                                color=ft.Colors.RED_700, selectable=True),
+                padding=20)
 
     # -----------------------------------------------------------------------------
     # 16.2.5 — refresh
@@ -420,6 +468,8 @@ class ReportsTab(ft.Column):
             self._load_tax_rates()
             self._rebuild_traveler_lists()
             self._refresh_hub_stats()
+            if self._passport_reader is not None:
+                self._passport_reader.refresh()
         except Exception as ex:
             print(f"[REPORTS] refresh: {ex}")
             traceback.print_exc()

@@ -8,6 +8,7 @@ import os
 import queue
 import re
 import traceback
+import uuid
 from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
@@ -140,7 +141,10 @@ class PassportReaderTab:
             label="Folder path on server",
             hint_text="e.g. /app/data/passport_import",
             dense=True, expand=True)
+        self.file_picker = ft.FilePicker()
+        self._picker_registered = False
         self.root = self._build()
+        self._register_picker()
         log_event("PASSPORT_READER", "INIT_COMPLETE", db=self.db)
 
     def build(self):
@@ -169,6 +173,26 @@ class PassportReaderTab:
             self.local_status.update()
         except Exception:
             pass
+
+    def _register_picker(self):
+        """Register the picker for Flet desktop and browser clients."""
+        if self._picker_registered:
+            return
+        try:
+            target = getattr(self.page, "services", None)
+            if target is None:
+                target = getattr(self.page, "overlay", None)
+            if target is not None and self.file_picker not in target:
+                target.append(self.file_picker)
+            self._picker_registered = True
+            try:
+                self.page.update()
+            except Exception:
+                pass
+            log_event("PASSPORT_READER", "FILE_PICKER_REGISTERED", db=self.db)
+        except Exception as ex:
+            log_exception("PASSPORT_READER", "FILE_PICKER_REGISTER_FAILED", ex,
+                          db=self.db)
 
     def _load_traveler_choices(self):
         try:
@@ -367,9 +391,16 @@ class PassportReaderTab:
                                          self._icon("CHECK_CIRCLE", "CHECK"),
                                          "#0891b2",
                                          self.verify_local_folder),
-                    col={"xs": 12, "md": 3}),
+                             col={"xs": 12, "md": 3}),
             ], spacing=8, run_spacing=8),
+            ft.Text(
+                "On a phone/browser, the server cannot read a client path. "
+                "Use Select Files from Device and choose all passport PDF/JPEG/PNG pages together.",
+                size=10, color="#92400e"),
             ft.Row([
+                self._button("Select Files from Device",
+                             self._icon("UPLOAD_FILE", "UPLOAD"),
+                             "#7c3aed", self.select_device_files),
                 self._button("Read Folder",
                              self._icon("DOCUMENT_SCANNER"),
                              "#2563eb", self.scan_local_folder),
@@ -399,6 +430,69 @@ class PassportReaderTab:
         text = re.sub(r"\s+[a-z]{1,5}[.:]?$", "", text, flags=re.I)
         text = re.sub(r"\s+(?:totes|Cos:|eS|uk|rie|ie|AG|ea)$", "", text, flags=re.I)
         return text.strip()
+
+    def select_device_files(self, e=None):
+        """Upload mixed passport files selected on the current device."""
+        async def _pick():
+            try:
+                files = await self.file_picker.pick_files(
+                    allow_multiple=True, with_data=True,
+                    allowed_extensions=["pdf", "jpg", "jpeg", "png"])
+                if not files:
+                    self.local_status.value = "No files selected."
+                    self._local_status_update()
+                    return
+                batch = (Path(self.db.data_dir) / "uploads" /
+                         "passport_reader" /
+                         (datetime.now().strftime("%Y%m%d_%H%M%S_") +
+                          uuid.uuid4().hex[:8]))
+                batch.mkdir(parents=True, exist_ok=True)
+                saved = []
+                for item in files:
+                    name = Path(str(getattr(item, "name", "passport"))).name
+                    if Path(name).suffix.lower() not in {".pdf", ".jpg", ".jpeg", ".png"}:
+                        continue
+                    data = getattr(item, "bytes", None)
+                    if not (isinstance(data, bytes) and data):
+                        file_id = getattr(item, "id", None)
+                        getter = getattr(self.file_picker, "get_file_bytes", None)
+                        if file_id is not None and getter:
+                            data = getter(file_id)
+                            if hasattr(data, "__await__"):
+                                data = await data
+                    src_path = getattr(item, "path", None)
+                    target = batch / name
+                    if isinstance(data, bytes) and data:
+                        target.write_bytes(data)
+                    elif isinstance(src_path, str) and Path(src_path).is_file():
+                        target.write_bytes(Path(src_path).read_bytes())
+                    else:
+                        continue
+                    saved.append(target)
+                if not saved:
+                    raise RuntimeError("The browser did not return readable file bytes")
+                self.local_folder_path.value = str(batch)
+                self.local_status.value = (
+                    f"Uploaded {len(saved)} file(s) to {batch}. "
+                    "Click Read Folder to start OCR.")
+                self._local_status_update()
+                log_event("PASSPORT_READER", "DEVICE_FILES_SAVED", db=self.db,
+                          folder=str(batch), file_count=len(saved),
+                          files=[p.name for p in saved])
+            except Exception as ex:
+                traceback.print_exc()
+                log_exception("PASSPORT_READER", "DEVICE_FILE_PICKER_FAILED", ex,
+                              db=self.db)
+                self.local_status.value = f"Device file selection failed: {ex}"
+                self._local_status_update()
+
+        try:
+            self.page.run_task(_pick)
+        except Exception as ex:
+            log_exception("PASSPORT_READER", "DEVICE_FILE_PICKER_QUEUE_FAILED", ex,
+                          db=self.db)
+            self.local_status.value = f"Could not open device picker: {ex}"
+            self._local_status_update()
 
     def _sanitize_name(self, name):
         """Remove isolated trailing characters/numbers (e.g., 'RIYAS K K 0 00' -> 'RIYAS')."""
