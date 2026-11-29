@@ -842,8 +842,8 @@ class ReportsTab(ft.Column):
 
         self._single_photo_circle = ft.Container(
             content=ft.Text("📷", size=36, color=ft.Colors.GREY_400),
-            width=130, height=130,
-            bgcolor="#f8fafc", border_radius=65,
+            width=180, height=200,
+            bgcolor="#f8fafc", border_radius=12,
             alignment=ft.Alignment.CENTER,
             clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
             border=ft.Border.all(3, "#7c3aed"))
@@ -1044,10 +1044,14 @@ class ReportsTab(ft.Column):
         uri = _photo_data_uri(photo_path) if photo_path else None
         if uri:
             self._single_photo_circle.content = ft.Image(
-                src=uri, width=130, height=130, fit=ft.BoxFit.COVER)
+                src=uri, width=174, height=194, fit=ft.BoxFit.CONTAIN)
         else:
             self._single_photo_circle.content = ft.Text(
                 "📷", size=36, color=ft.Colors.GREY_400)
+        log_event("REPORTS", "SINGLE_TRAVELER_PHOTO_RENDERED", db=self.db,
+                  traveler_id=str(t.get("id") or ""), found=bool(uri),
+                  extension=(os.path.splitext(photo_path)[1].lower()
+                             if photo_path else ""))
 
         name = (f"{t.get('first_name','')} "
                 f"{t.get('last_name','')}").strip() or "Unknown"
@@ -1270,6 +1274,7 @@ class ReportsTab(ft.Column):
                     _qbtn("Week", 7),
                     _qbtn("Month", 30),
                     _qbtn("3M", 90),
+                    _qbtn("1 Year", 365),
                     ft.Button(content=ft.Text("🔄 Generate", size=11),
                               on_click=self._generate_standard,
                               bgcolor="#059669",
@@ -1317,27 +1322,43 @@ class ReportsTab(ft.Column):
         from_dt = _parse_ui_date(sd)
         to_dt = _parse_ui_date(ed)
         payments = self.db.get_payments()
-        filtered = [p for p in payments
+        in_range = [p for p in payments
+                    if self._in_range(p.get("payment_date"), from_dt, to_dt)]
+        filtered = [p for p in in_range
                     if str(p.get("status", "")).strip().lower()
-                    in {"paid", "completed"}
-                    and self._in_range(p.get("payment_date"),
-                                      from_dt, to_dt)]
+                    in {"paid", "completed"}]
         total = sum((money_decimal(p.get("amount", 0)) for p in filtered),
                     Decimal("0.00"))
         by_method = {}
         for p in filtered:
-            m = p.get("payment_method", "Other")
+            m = str(p.get("payment_method") or "Other").strip() or "Other"
             by_method[m] = (by_method.get(m, Decimal("0.00"))
                             + money_decimal(p.get("amount", 0)))
+        by_status = {}
+        for p in in_range:
+            status = str(p.get("status") or "Unspecified").strip() or "Unspecified"
+            entry = by_status.setdefault(status, [0, Decimal("0.00")])
+            entry[0] += 1
+            entry[1] += money_decimal(p.get("amount", 0))
         lines = [f"FINANCIAL SUMMARY — {sd} to {ed}", "=" * 60, ""]
         lines.append(f"Total Collections : ₹{_fmt_inr_(total)}")
         lines.append(f"Number of Payments: {len(filtered)}")
         avg = total / Decimal(len(filtered)) if filtered else Decimal("0.00")
         lines.append(f"Average Payment   : ₹{_fmt_inr_(avg)}")
         lines.append("")
-        lines.append("Payment by Method:")
-        for m, amt in by_method.items():
+        lines.append("Payment by Method — all collected accounts:")
+        for m, amt in sorted(by_method.items(), key=lambda item: item[0].lower()):
             lines.append(f"  • {m}: ₹{_fmt_inr_(amt)}")
+        lines.append("")
+        lines.append("All payment statuses in selected period:")
+        for status, (count, amount) in sorted(
+                by_status.items(), key=lambda item: item[0].lower()):
+            lines.append(f"  • {status}: {count} payment(s) — ₹{_fmt_inr_(amount)}")
+        log_event("REPORTS", "STANDARD_FINANCIAL_SUMMARY", db=self.db,
+                  from_date=sd, to_date=ed, period_payment_count=len(in_range),
+                  collected_payment_count=len(filtered),
+                  collected_total=str(total),
+                  methods=sorted(by_method), statuses=sorted(by_status))
         return "\n".join(lines)
 
     def _report_travelers(self, sd, ed):

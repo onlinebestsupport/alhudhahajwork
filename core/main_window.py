@@ -555,10 +555,10 @@ class MainWindowView:
         TAB_DEFINITIONS = [
             ("📊 Dashboard", ft.Icons.DASHBOARD, "dashboard_tab",
              "view_dashboard",   DashboardTab),
-            ("👥 Travelers", ft.Icons.PEOPLE,    "travelers_tab",
-             "manage_travelers", TravelersTab),
             ("📦 Batches",   ft.Icons.INVENTORY, "batches_tab",
              "manage_batches",   BatchesTab),
+            ("👥 Travelers", ft.Icons.PEOPLE,    "travelers_tab",
+             "manage_travelers", TravelersTab),
             ("💰 Payments",  ft.Icons.PAYMENTS,  "payments_tab",
              "manage_payments",  PaymentsTab),
             ("🧾 Receipts",  ft.Icons.RECEIPT,   "receipts_tab",
