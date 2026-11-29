@@ -383,8 +383,12 @@ class ReportsTab(ft.Column):
     # 16.2.4 — _build
     # -----------------------------------------------------------------------------
     def _build(self):
-        labels = ["🏠 Hub", "🎯 Custom", "🔎 Traveler",
-                  "📈 Standard", "📸 Photos", "🛂 Passport"]
+        # Plain text labels are intentional: emoji glyphs are rendered as
+        # square/check-like symbols by some mobile Safari fonts and can make
+        # Passport Reader appear missing. The tab bar remains horizontally
+        # scrollable, but every tab now has a readable text label.
+        labels = ["Hub", "Custom", "Traveler", "Standard", "Photos",
+                  "Passport Reader"]
         views = [
             self._build_reports_hub_tab(),
             self._build_custom_report_tab(),
@@ -411,6 +415,9 @@ class ReportsTab(ft.Column):
                                   for v in views]),
                 ]))
         self.controls = [self.tabs]
+        if log_event is not None:
+            log_event("REPORTS", "INTERNAL_TABS_BUILT", db=self.db,
+                      labels=labels, passport_tab_index=5)
 
     def _has_passport_reader_permission(self):
         user = self.current_user or {}
@@ -434,10 +441,15 @@ class ReportsTab(ft.Column):
     def _build_passport_reader_tab(self):
         """Expose Passport Reader under Reports without bypassing its permission."""
         if PassportReaderTab is None:
+            if log_event is not None:
+                log_event("REPORTS", "PASSPORT_TAB_UNAVAILABLE", level="ERROR",
+                          db=self.db)
             return ft.Container(
                 content=ft.Text("Passport Reader unavailable; check Railway logs.",
                                 color=ft.Colors.RED_700), padding=20)
         if not self._has_passport_reader_permission():
+            if log_event is not None:
+                log_event("REPORTS", "PASSPORT_TAB_HIDDEN_PERMISSION", db=self.db)
             return ft.Container(
                 content=ft.Column([
                     ft.Icon(ft.Icons.LOCK, color=ft.Colors.ORANGE_700),
@@ -450,6 +462,9 @@ class ReportsTab(ft.Column):
         try:
             self._passport_reader = PassportReaderTab(
                 self.page_ref, self.db, self.current_user)
+            if log_event is not None:
+                log_event("REPORTS", "PASSPORT_TAB_VISIBLE", db=self.db,
+                          tab_label="Passport Reader")
             return self._passport_reader.build()
         except Exception as ex:
             print(f"[REPORTS] Passport Reader sub-tab failed: {ex}")
