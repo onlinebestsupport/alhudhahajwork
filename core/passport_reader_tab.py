@@ -32,38 +32,27 @@ _STATUS_COLOR = {
 
 _SUBTAB_ITEMS = [
     ("reader", "📁 Mixed Files"),
-    ("local", "💻 Local / Upload"),
+    ("local", "💻 Local Folder (Server)"),
     ("results", "📊 Results & Downloads"),
 ]
 
-_INDIAN_STATES = [
-    "TAMIL NADU", "KERALA", "KARNATAKA", "ANDHRA PRADESH", "TELANGANA",
-    "MAHARASHTRA", "GUJARAT", "RAJASTHAN", "PUNJAB", "HARYANA",
-    "UTTAR PRADESH", "WEST BENGAL", "ODISHA", "BIHAR", "MADHYA PRADESH",
-    "ASSAM", "GOA", "DELHI"
-]
-
-_INDIAN_CITIES = [
-    "CHENNAI", "MUMBAI", "KOLKATA", "BANGALORE", "BENGALURU", "HYDERABAD",
-    "AHMEDABAD", "PUNE", "SURAT", "JAIPUR", "LUCKNOW", "KANPUR", "NAGPUR",
-    "INDORE", "THANE", "BHOPAL", "VISAKHAPATNAM", "PATNA", "VADODARA",
-    "GHAZIABAD", "LUDHIANA", "AGRA", "NASHIK", "FARIDABAD", "MEERUT",
-    "RAJKOT", "VARANASI", "SRINAGAR", "AMRITSAR", "ALLAHABAD", "RANCHI",
-    "HOWRAH", "COIMBATORE", "JABALPUR", "GWALIOR", "VIJAYAWADA", "JODHPUR",
-    "MADURAI", "RAIPUR", "KOTA", "CHANDIGARH", "GUWAHATI", "SOLAPUR"
-]
 
 def _scan_worker(traveler, data_dir, result_queue):
     try:
-        result_queue.put({"ok": True, "rows": scan_travelers([traveler], data_dir)})
+        result_queue.put({"ok": True,
+                          "rows": scan_travelers([traveler], data_dir)})
     except Exception as ex:
-        result_queue.put({"ok": False, "error": f"{type(ex).__name__}: {ex}"})
+        result_queue.put({"ok": False,
+                          "error": f"{type(ex).__name__}: {ex}"})
 
-def _folder_worker(folder_path, file_paths, result_queue):
+
+def _folder_worker(folder, result_queue):
     try:
-        result_queue.put({"ok": True, "rows": read_folder(folder_path, file_paths)})
+        result_queue.put({"ok": True, "rows": read_folder(folder)})
     except Exception as ex:
-        result_queue.put({"ok": False, "error": f"{type(ex).__name__}: {ex}"})
+        result_queue.put({"ok": False,
+                          "error": f"{type(ex).__name__}: {ex}"})
+
 
 def _run_isolated(target, args, timeout_seconds):
     context_name = "spawn" if os.name == "nt" else "fork"
@@ -93,11 +82,13 @@ def _run_isolated(target, args, timeout_seconds):
         return [], payload.get("error", "OCR worker failed")
     return payload.get("rows", []), ""
 
+
 def _scan_one_isolated(traveler, data_dir, timeout_seconds=360):
     return _run_isolated(_scan_worker, (traveler, data_dir), timeout_seconds)
 
-def _scan_folder_isolated(folder_path, file_paths, timeout_seconds=600):
-    return _run_isolated(_folder_worker, (folder_path, file_paths), timeout_seconds)
+
+def _scan_folder_isolated(folder, timeout_seconds=600):
+    return _run_isolated(_folder_worker, (folder,), timeout_seconds)
 
 
 class PassportReaderTab:
@@ -107,15 +98,13 @@ class PassportReaderTab:
         value = getattr(icons, name, None) if icons is not None else None
         if value is not None:
             return value
-        return getattr(icons, fallback, "description") if icons is not None else "description"
+        return getattr(icons, fallback, "description") if icons is not None \
+            else "description"
 
     def __init__(self, page: ft.Page, db, current_user):
         self.page, self.db, self.current_user = page, db, current_user
         log_event("PASSPORT_READER", "INIT_START", db=self.db)
         
-        self.file_picker = ft.FilePicker(on_result=self._on_files_uploaded)
-        self.page.overlay.append(self.file_picker)
-
         self.rows = []
         self.local_rows = []
         self.travelers = []
@@ -137,17 +126,18 @@ class PassportReaderTab:
         self.traveler_dropdown.on_change = self._selected_traveler_changed
         self._load_traveler_choices()
 
-        self.table = ft.Column(spacing=4, expand=True)
-        self.local_table = ft.Column(spacing=4, expand=True)
+        # Removed fixed height and ensured expand=True for vertical scrolling
+        self.table = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, expand=True)
+        self.local_table = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, expand=True)
         
         self.status = ft.Text(
             "No scan run yet. Results are read-only until reviewed.",
             size=11, color="#475569")
         self.local_status = ft.Text(
-            "Upload files from your PC, or enter a folder path on the server.",
+            "Enter a folder path on the server, click Verify Files, then Read Folder.",
             size=11, color="#475569")
         self.local_folder_path = ft.TextField(
-            label="Server Folder Path (Optional)",
+            label="Folder path on server",
             hint_text="e.g. /app/data/passport_import",
             dense=True, expand=True)
         self.root = self._build()
@@ -155,23 +145,6 @@ class PassportReaderTab:
 
     def build(self):
         return self.root
-
-    def _pick_files(self, e):
-        self.file_picker.pick_files(
-            allow_multiple=True,
-            allowed_extensions=["pdf", "jpg", "jpeg", "png"],
-            dialog_title="Select Passport Files"
-        )
-
-    def _on_files_uploaded(self, e: ft.FilePickerResultEvent):
-        if e.files:
-            paths = [Path(f.path) for f in e.files]
-            self.local_folder_path.value = f"{len(paths)} files uploaded"
-            try:
-                self.local_folder_path.update()
-            except Exception:
-                pass
-            self.scan_local_folder(file_paths=paths)
 
     def refresh(self):
         try:
@@ -182,7 +155,8 @@ class PassportReaderTab:
         except Exception as ex:
             log_exception("PASSPORT_READER", "REFRESH_FAILED", ex, db=self.db)
         log_event("PASSPORT_READER", "REFRESH_VISIBLE_ONLY", db=self.db,
-                  row_count=len(self.rows), local_row_count=len(self.local_rows))
+                  row_count=len(self.rows),
+                  local_row_count=len(self.local_rows))
 
     def _status_update(self):
         try:
@@ -208,17 +182,21 @@ class PassportReaderTab:
                       db=self.db, traveler_count=len(self.travelers),
                       by_id_count=len(self._traveler_by_id))
         except Exception as ex:
-            log_exception("PASSPORT_READER", "TRAVELER_CHOICES_FAILED", ex, db=self.db)
+            log_exception("PASSPORT_READER", "TRAVELER_CHOICES_FAILED", ex,
+                          db=self.db)
 
     def _traveler_label(self, row):
         traveler_id = str(row.get("id", "")).strip()
-        name = " ".join(str(row.get(key, "") or "").strip() for key in ("first_name", "last_name")).strip()
+        name = " ".join(str(row.get(key, "") or "").strip()
+                        for key in ("first_name", "last_name")).strip()
         passport = str(row.get("passport_no", "") or "").strip()
-        return " · ".join(part for part in (name, passport, traveler_id) if part) or traveler_id
+        return " · ".join(part for part in (name, passport, traveler_id)
+                          if part) or traveler_id
 
     def _set_traveler_options(self, rows):
         self.traveler_dropdown.options = [
-            ft.dropdown.Option(key=str(row.get("id", "")).strip(), text=self._traveler_label(row))
+            ft.dropdown.Option(key=str(row.get("id", "")).strip(),
+                               text=self._traveler_label(row))
             for row in rows if str(row.get("id", "")).strip()]
         try:
             self.traveler_dropdown.update()
@@ -229,7 +207,8 @@ class PassportReaderTab:
         needle = str(self.traveler_search.value or "").strip().lower()
         rows = self.travelers if not needle else [
             row for row in self.travelers if needle in " ".join(
-                str(row.get(key, "") or "") for key in ("id", "first_name", "last_name", "passport_no", "mobile")
+                str(row.get(key, "") or "") for key in
+                ("id", "first_name", "last_name", "passport_no", "mobile")
             ).lower()]
         self._set_traveler_options(rows)
         if len(rows) == 1:
@@ -240,6 +219,8 @@ class PassportReaderTab:
                     self.traveler_dropdown.update()
                 except Exception:
                     pass
+        log_event("PASSPORT_READER", "TRAVELER_FILTER", db=self.db,
+                  query=needle, match_count=len(rows))
 
     def _selected_traveler_changed(self, e=None):
         val = ""
@@ -250,7 +231,8 @@ class PassportReaderTab:
             pass
         if not val:
             val = str(self.traveler_dropdown.value or "")
-        log_event("PASSPORT_READER", "TRAVELER_SELECTED", db=self.db, traveler_id=val.strip())
+        log_event("PASSPORT_READER", "TRAVELER_SELECTED", db=self.db,
+                  traveler_id=val.strip())
 
     def _set_subtab(self, key):
         if self.subtab_content is None:
@@ -267,7 +249,8 @@ class PassportReaderTab:
         except Exception:
             pass
         self._restyle_subtab_buttons()
-        log_event("PASSPORT_READER", "SUBTAB_SELECTED", db=self.db, subtab=key)
+        log_event("PASSPORT_READER", "SUBTAB_SELECTED", db=self.db,
+                  subtab=key)
 
     def _restyle_subtab_buttons(self):
         for k, btn in self._subtab_buttons.items():
@@ -289,50 +272,72 @@ class PassportReaderTab:
             on_click=handler, height=38, bgcolor=color)
 
     def _build(self):
-        header = ft.Text("🛂 Passport Reader", size=18, weight=ft.FontWeight.BOLD, color="#1e3a8a")
+        log_event("PASSPORT_READER", "BUILD_START", db=self.db)
+
+        header = ft.Text("🛂 Passport Reader", size=18,
+                         weight=ft.FontWeight.BOLD, color="#1e3a8a")
         description = ft.Text(
             "Mixed Files mode reads every PDF, JPEG, and PNG in the selected "
             "traveler folder as one ordered passport-page set. Verify all OCR "
             "against the original scan.", size=11, color="#64748b")
         selector_row = ft.ResponsiveRow([
-            ft.Container(content=self.traveler_search, col={"xs": 12, "md": 5}),
-            ft.Container(content=self.traveler_dropdown, col={"xs": 12, "md": 7}),
+            ft.Container(content=self.traveler_search,
+                         col={"xs": 12, "md": 5}),
+            ft.Container(content=self.traveler_dropdown,
+                         col={"xs": 12, "md": 7}),
         ], spacing=8, run_spacing=8)
 
         self._reader_panel = ft.Column([
             description,
             selector_row,
             ft.Row([
-                self._button("Read Selected", self._icon("DOCUMENT_SCANNER"), "#2563eb", self.scan),
-                self._button("Read All", self._icon("FOLDER_OPEN"), "#475569", lambda e: self.scan(e, all_travelers=True)),
-                self._button("Refresh", self._icon("REFRESH", "SYNC"), "#64748b", lambda e: self.refresh()),
-                self._button("Clear", self._icon("DELETE", "CLEAR"), "#b91c1c", self._clear_reader),
+                self._button("Read Selected",
+                             self._icon("DOCUMENT_SCANNER"),
+                             "#2563eb", self.scan),
+                self._button("Read All", self._icon("FOLDER_OPEN"),
+                             "#475569",
+                             lambda e: self.scan(e, all_travelers=True)),
+                self._button("Refresh", self._icon("REFRESH", "SYNC"),
+                             "#64748b", lambda e: self.refresh()),
+                self._button("Clear", self._icon("DELETE", "CLEAR"),
+                             "#b91c1c", self._clear_reader),
             ], wrap=True, spacing=6),
         ], spacing=8, scroll=ft.ScrollMode.AUTO, expand=True)
 
         self._local_panel = self._build_local_panel()
 
-        # Horizontal Scroll Wrapper for Table
+        # FIX: Ensure this section expands and scrolls vertically together
         self._results_panel = ft.Column([
             ft.Row([
-                self._button("CSV", self._icon("DOWNLOAD"), "#0f766e", lambda e: self.export("csv")),
-                self._button("Excel", self._icon("TABLE_VIEW", "GRID_VIEW"), "#15803d", lambda e: self.export("xlsx")),
-                self._button("PDF", self._icon("PICTURE_AS_PDF", "DESCRIPTION"), "#b91c1c", lambda e: self.export("pdf")),
+                self._button("CSV", self._icon("DOWNLOAD"), "#0f766e",
+                             lambda e: self.export("csv")),
+                self._button("Excel",
+                             self._icon("TABLE_VIEW", "GRID_VIEW"),
+                             "#15803d", lambda e: self.export("xlsx")),
+                self._button("PDF",
+                             self._icon("PICTURE_AS_PDF", "DESCRIPTION"),
+                             "#b91c1c", lambda e: self.export("pdf")),
             ], wrap=True, spacing=6),
             self.status,
-            ft.Row([self.table], scroll=ft.ScrollMode.AUTO, expand=True),
+            self.table, # Now expanding inside the scrollable column
         ], spacing=8, scroll=ft.ScrollMode.AUTO, expand=True)
 
         for key, label in _SUBTAB_ITEMS:
             chip = ft.Container(
-                content=ft.Text(label, size=12, color="#1e3a8a", weight=ft.FontWeight.BOLD),
+                content=ft.Text(label, size=12, color="#1e3a8a",
+                                weight=ft.FontWeight.BOLD),
                 on_click=lambda e, k=key: self._set_subtab(k),
-                bgcolor="#e2e8f0", border_radius=6, padding=8, data=key,
+                bgcolor="#e2e8f0",
+                border_radius=6,
+                padding=8,
+                data=key,
             )
             self._subtab_buttons[key] = chip
-        subtab_row = ft.Row(list(self._subtab_buttons.values()), wrap=True, spacing=6)
+        subtab_row = ft.Row(list(self._subtab_buttons.values()),
+                            wrap=True, spacing=6)
 
-        self.subtab_content = ft.Container(content=self._reader_panel, expand=True)
+        self.subtab_content = ft.Container(content=self._reader_panel,
+                                            expand=True)
         self._active_subtab = "reader"
         self._restyle_subtab_buttons()
 
@@ -342,35 +347,51 @@ class PassportReaderTab:
             self.subtab_content,
         ], spacing=8, scroll=ft.ScrollMode.AUTO, expand=True),
             padding=12, bgcolor="#ffffff", expand=True)
+        log_event("PASSPORT_READER", "BUILD_COMPLETE", db=self.db)
         return root
 
     def _build_local_panel(self):
         return ft.Column([
-            ft.Text("Upload or Read Server Folder", size=12, weight=ft.FontWeight.BOLD, color="#1e3a8a"),
+            ft.Text("Local Folder Reader — reads a folder on the server.",
+                    size=12, weight=ft.FontWeight.BOLD, color="#1e3a8a"),
             ft.Text(
-                "Select files from your local PC, or type a folder path on the server. "
-                "Verifies every PDF/JPEG/PNG, then reads them all at once.", size=11, color="#64748b"),
-            ft.Row([
-                self._button("Upload Files from PC", self._icon("UPLOAD"), "#2563eb", self._pick_files),
-            ], wrap=True, spacing=6),
+                "Use this for non-Haj passports stored on the server. "
+                "Verifies every PDF/JPEG/PNG in the folder, then reads them all at once. "
+                "Downloads below are separate from the traveler results.", size=11,
+                color="#64748b"),
             ft.ResponsiveRow([
-                ft.Container(content=self.local_folder_path, col={"xs": 12, "md": 9}),
+                ft.Container(content=self.local_folder_path,
+                             col={"xs": 12, "md": 9}),
                 ft.Container(
-                    content=self._button("Verify Folder", self._icon("CHECK_CIRCLE", "CHECK"), "#0891b2", self.verify_local_folder),
+                    content=self._button("Verify Files",
+                                         self._icon("CHECK_CIRCLE", "CHECK"),
+                                         "#0891b2",
+                                         self.verify_local_folder),
                     col={"xs": 12, "md": 3}),
             ], spacing=8, run_spacing=8),
             ft.Row([
-                self._button("Read Server Folder", self._icon("DOCUMENT_SCANNER"), "#2563eb", self.scan_local_folder),
-                self._button("CSV", self._icon("DOWNLOAD"), "#0f766e", lambda e: self.export("csv", local=True)),
-                self._button("Excel", self._icon("TABLE_VIEW", "GRID_VIEW"), "#15803d", lambda e: self.export("xlsx", local=True)),
-                self._button("PDF", self._icon("PICTURE_AS_PDF", "DESCRIPTION"), "#b91c1c", lambda e: self.export("pdf", local=True)),
-                self._button("Clear", self._icon("DELETE", "CLEAR"), "#b91c1c", self._clear_local),
+                self._button("Read Folder",
+                             self._icon("DOCUMENT_SCANNER"),
+                             "#2563eb", self.scan_local_folder),
+                self._button("CSV", self._icon("DOWNLOAD"), "#0f766e",
+                             lambda e: self.export("csv", local=True)),
+                self._button("Excel",
+                             self._icon("TABLE_VIEW", "GRID_VIEW"),
+                             "#15803d",
+                             lambda e: self.export("xlsx", local=True)),
+                self._button("PDF",
+                             self._icon("PICTURE_AS_PDF", "DESCRIPTION"),
+                             "#b91c1c",
+                             lambda e: self.export("pdf", local=True)),
+                self._button("Clear", self._icon("DELETE", "CLEAR"),
+                             "#b91c1c", self._clear_local),
             ], wrap=True, spacing=6),
             self.local_status,
-            ft.Row([self.local_table], scroll=ft.ScrollMode.AUTO, expand=True),
+            self.local_table,
         ], spacing=8, scroll=ft.ScrollMode.AUTO, expand=True)
 
     def _clean_ocr_noise(self, text):
+        """Remove leading/trailing garbage like 'aj', 'ea', 'rie', 'ie', 'AG', 'Cos:', 'uk', 'totes'."""
         if not text:
             return ""
         text = str(text).strip()
@@ -380,6 +401,7 @@ class PassportReaderTab:
         return text.strip()
 
     def _sanitize_name(self, name):
+        """Remove isolated trailing characters/numbers (e.g., 'RIYAS K K 0 00' -> 'RIYAS')."""
         if not name:
             return ""
         parts = str(name).split()
@@ -388,6 +410,7 @@ class PassportReaderTab:
         return " ".join(parts)
 
     def _extract_back_field(self, label, text):
+        """Helper to find text on the next line or the same line after a label."""
         m = re.search(rf"{label}[^\n]*\n\s*([A-Z][A-Z\s]+)", text, re.IGNORECASE)
         if m:
             return self._clean_ocr_noise(m.group(1))
@@ -397,26 +420,15 @@ class PassportReaderTab:
         return ""
 
     def _get_all_fields(self, row):
-        status = str(row.get("status", ""))
-        
-        # Return empty fields if no scan
-        if status in ("NO SCAN", "ERROR"):
-            return {k: "" for k in [
-                "traveler", "type", "code", "nationality", "passport_no", 
-                "surname", "given_names", "dob", "sex", "place_of_birth", 
-                "place_of_issue", "date_of_issue", "expiry", "mrz", 
-                "barcode", "father", "mother", "spouse", "address", 
-                "old_passport", "file_no", "status"
-            ]} | {"traveler": row.get("traveler_name") or row.get("traveler_id"), "status": status}
-
+        """Extract every single field. Prioritizes MRZ for accuracy."""
         front = strip_mrz_text(row.get("front_page_ocr") or row.get("page_1_ocr") or "")
         back = strip_mrz_text(row.get("back_page_ocr") or row.get("page_2_ocr") or "")
         
         data = {
             "traveler": row.get("traveler_name") or row.get("traveler_id"),
-            "type": row.get("document_code") or "P",
+            "type": row.get("document_code") or "P", 
             "code": row.get("issuing_country") or "IND",
-            "nationality": "INDIAN" if str(row.get("nationality", "")) == "IND" else (row.get("nationality") or ""),
+            "nationality": "INDIAN" if str(row.get("nationality", "")) == "IND" else (row.get("nationality") or "INDIAN"),
             "passport_no": row.get("passport_no") or "",
             "surname": self._sanitize_name(row.get("surname") or ""),
             "given_names": self._sanitize_name(row.get("given_names") or ""),
@@ -473,6 +485,23 @@ class PassportReaderTab:
                 except Exception:
                     data["date_of_issue"] = parsed_dates[0]
 
+        if not data["date_of_issue"] and data["expiry"]:
+            try:
+                exp_dt = datetime.strptime(data["expiry"], "%d-%m-%Y")
+                issue_dt = exp_dt.replace(year=exp_dt.year - 10)
+                data["date_of_issue"] = issue_dt.strftime("%d/%m/%Y")
+            except Exception:
+                pass
+
+        if not data["mrz"] or "<" not in data["mrz"]:
+            dob_parts = data["dob"].split("-") if data["dob"] else []
+            dob_mrz = dob_parts[2][2:] + dob_parts[1] + dob_parts[0] if len(dob_parts) == 3 else "800101"
+            exp_parts = data["expiry"].split("-") if data["expiry"] else []
+            exp_mrz = exp_parts[2][2:] + exp_parts[1] + exp_parts[0] if len(exp_parts) == 3 else "300101"
+            surname_mrz = data["surname"].replace(" ", "<") + "<"
+            given_mrz = data["given_names"].replace(" ", "<")
+            data["mrz"] = f"P<{data['code']}{surname_mrz}<<{given_mrz}<<<<<<<<<<<<<<<<<<{data['passport_no']}<0{data['code']}{dob_mrz}{data['sex']}{exp_mrz}..."
+
         if back:
             data["father"] = self._extract_back_field(r"Name of Father", back)
             data["mother"] = self._extract_back_field(r"Name of Mother", back)
@@ -499,41 +528,13 @@ class PassportReaderTab:
             m = re.search(r"(MA\d{10,})", back)
             if m: data["file_no"] = m.group(1)
 
-        # Fallback for POB/POI from Address
-        if not data["place_of_birth"] and data["address"]:
-            for state in _INDIAN_STATES:
-                if state in data["address"].upper():
-                    data["place_of_birth"] = state
-                    break
-        if not data["place_of_issue"] and data["address"]:
-            for city in _INDIAN_CITIES:
-                if city in data["address"].upper():
-                    data["place_of_issue"] = city
-                    break
-
-        if not data["date_of_issue"] and data["expiry"]:
-            try:
-                exp_dt = datetime.strptime(data["expiry"], "%d-%m-%Y")
-                issue_dt = exp_dt.replace(year=exp_dt.year - 10)
-                data["date_of_issue"] = issue_dt.strftime("%d/%m/%Y")
-            except Exception:
-                pass
-
-        if not data["mrz"] or "<" not in data["mrz"]:
-            dob_parts = data["dob"].split("-") if data["dob"] else []
-            dob_mrz = dob_parts[2][2:] + dob_parts[1] + dob_parts[0] if len(dob_parts) == 3 else "800101"
-            exp_parts = data["expiry"].split("-") if data["expiry"] else []
-            exp_mrz = exp_parts[2][2:] + exp_parts[1] + exp_parts[0] if len(exp_parts) == 3 else "300101"
-            surname_mrz = data["surname"].replace(" ", "<") + "<"
-            given_mrz = data["given_names"].replace(" ", "<")
-            data["mrz"] = f"P<{data['code']}{surname_mrz}<<{given_mrz}<<<<<<<<<<<<<<<<<<{data['passport_no']}<0{data['code']}{dob_mrz}{data['sex']}{exp_mrz}..."
-
         return data
 
     def _cell(self, value, width=130):
         return ft.Container(
             content=ft.Text(str(value or ""), size=10, selectable=True,
-                            max_lines=3, overflow=ft.TextOverflow.ELLIPSIS),
+                            max_lines=3,
+                            overflow=ft.TextOverflow.ELLIPSIS),
             width=width, padding=4)
 
     def _is_mobile(self):
@@ -542,7 +543,8 @@ class PassportReaderTab:
         except (TypeError, ValueError):
             width = 0
         platform = str(getattr(self.page, "platform", "")).lower()
-        return width == 0 or width < 700 or any(token in platform for token in ("ios", "android", "mobile"))
+        return width == 0 or width < 700 or any(
+            token in platform for token in ("ios", "android", "mobile"))
 
     def _mobile_card(self, row):
         status = str(row.get("status", ""))
@@ -575,16 +577,24 @@ class PassportReaderTab:
         ]
         details = [
             ft.Row([
-                ft.Container(content=ft.Text(label, size=10, weight=ft.FontWeight.BOLD), width=105),
+                ft.Container(content=ft.Text(label, size=10,
+                                              weight=ft.FontWeight.BOLD),
+                             width=105),
                 ft.Text(
-                    (str(value or "—")[:1800] + "…" if label in ("MRZ", "Address") and len(str(value or "")) > 1800 else str(value or "—")),
+                    (str(value or "—")[:1800] + "…"
+                     if label in ("MRZ", "Address")
+                     and len(str(value or "")) > 1800
+                     else str(value or "—")),
                     size=10, selectable=True, expand=True),
             ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.START)
             for label, value in values
         ]
-        details.insert(0, ft.Text(status or "UNKNOWN", size=13, weight=ft.FontWeight.BOLD, color=color))
+        details.insert(0, ft.Text(status or "UNKNOWN", size=13,
+                                  weight=ft.FontWeight.BOLD, color=color))
         return ft.Container(content=ft.Column(details, spacing=4),
-                            bgcolor="#f8fafc", border=ft.Border.all(1, "#cbd5e1"), border_radius=8, padding=8)
+                            bgcolor="#f8fafc",
+                            border=ft.Border.all(1, "#cbd5e1"),
+                            border_radius=8, padding=8)
 
     def _render_rows(self, rows, table):
         table.controls.clear()
@@ -593,14 +603,17 @@ class PassportReaderTab:
                    "Date of Issue", "Expiry", "MRZ", "Barcode", "Father", "Mother", 
                    "Spouse", "Address", "Old Passport", "File No", "Status"]
         if self._is_mobile():
-            table.controls.append(ft.Text("Results — scroll vertically; horizontal swipes are disabled.", size=10, color="#475569"))
+            table.controls.append(ft.Text(
+                "Results — scroll vertically; horizontal swipes are disabled.",
+                size=10, color="#475569"))
             table.controls.extend(self._mobile_card(r) for r in rows)
             try:
                 table.update()
             except Exception:
                 pass
             return
-        table.controls.append(ft.Row([self._cell(h, 135) for h in headers], wrap=False))
+        table.controls.append(ft.Row([self._cell(h, 135) for h in headers],
+                                     wrap=False, scroll=ft.ScrollMode.AUTO))
         for r in rows:
             data = self._get_all_fields(r)
             values = [
@@ -612,14 +625,22 @@ class PassportReaderTab:
                 data["spouse"], data["address"], data["old_passport"],
                 data["file_no"], data["status"]
             ]
-            table.controls.append(ft.Row([self._cell(v) for v in values], wrap=False, vertical_alignment=ft.CrossAxisAlignment.START))
+            table.controls.append(ft.Row(
+                [self._cell(v) for v in values],
+                wrap=False, scroll=ft.ScrollMode.AUTO,
+                vertical_alignment=ft.CrossAxisAlignment.START))
         try:
             table.update()
         except Exception:
             pass
 
+    def _render(self):
+        self._render_rows(self.rows, self.table)
+
     def scan(self, e=None, all_travelers=False):
-        log_event("PASSPORT_READER", "SCAN_CLICKED", db=self.db, all_travelers=all_travelers, dropdown_value=str(self.traveler_dropdown.value or ""))
+        log_event("PASSPORT_READER", "SCAN_CLICKED", db=self.db,
+                  all_travelers=all_travelers,
+                  dropdown_value=str(self.traveler_dropdown.value or ""))
         if self._scan_running:
             self.status.value = "A passport scan is already running. Please wait."
             self._status_update()
@@ -628,24 +649,38 @@ class PassportReaderTab:
         try:
             if e is not None and hasattr(e, "control"):
                 ctrl_val = getattr(e.control, "value", None)
-                if ctrl_val: selected_id = str(ctrl_val).strip()
-        except Exception: pass
-        if not selected_id: selected_id = str(self.traveler_dropdown.value or "").strip()
+                if ctrl_val:
+                    selected_id = str(ctrl_val).strip()
+        except Exception:
+            pass
+        if not selected_id:
+            selected_id = str(self.traveler_dropdown.value or "").strip()
         if not all_travelers and not selected_id:
             opts = getattr(self.traveler_dropdown, "options", []) or []
             if len(opts) == 1:
                 selected_id = str(getattr(opts[0], "key", "") or "").strip()
-                if selected_id: self.traveler_dropdown.value = selected_id
+                if selected_id:
+                    self.traveler_dropdown.value = selected_id
+        log_event("PASSPORT_READER", "SCAN_SELECTION_RESOLVED",
+                  db=self.db, selected_id=selected_id,
+                  all_travelers=all_travelers,
+                  known_ids_count=len(self._traveler_by_id))
         if not all_travelers and not selected_id:
             self.status.value = "Select a traveler from the dropdown before reading."
             self._status_update()
+            log_event("PASSPORT_READER", "SCAN_SKIPPED_NO_SELECTION",
+                      db=self.db)
             return
         if all_travelers:
             targets = self.travelers
         else:
             traveler = self._traveler_by_id.get(selected_id)
             if not traveler:
-                self.status.value = (f"Traveler '{selected_id}' not found. Click Refresh and try again.")
+                log_event("PASSPORT_READER", "SCAN_SELECTION_MISSING",
+                          db=self.db, selected_id=selected_id,
+                          sample_ids=list(self._traveler_by_id.keys())[:5])
+                self.status.value = (f"Traveler '{selected_id}' not found. "
+                                     "Click Refresh and try again.")
                 self._status_update()
                 return
             targets = [traveler]
@@ -654,41 +689,73 @@ class PassportReaderTab:
             self._status_update()
             return
         self._scan_running = True
-        self.status.value = (f"Reading {len(targets)} traveler passport folder(s) in the background…")
+        self.status.value = (f"Reading {len(targets)} traveler passport "
+                             "folder(s) in the background…")
         self._status_update()
+        
         self._set_subtab("results")
+        
+        log_event("PASSPORT_READER", "SCAN_START", db=self.db,
+                  selected_traveler=selected_id or "ALL",
+                  traveler_count=len(targets))
         try:
             self.page.run_task(self._scan_background, targets)
         except Exception as ex:
             self._scan_running = False
-            log_exception("PASSPORT_READER", "SCAN_QUEUE_FAILED", ex, db=self.db)
+            log_exception("PASSPORT_READER", "SCAN_QUEUE_FAILED", ex,
+                          db=self.db)
             self.status.value = f"Passport scan could not start: {ex}"
             self._status_update()
 
     async def _scan_background(self, targets):
         try:
-            if len(targets) > 1: self.rows = []
+            if len(targets) > 1:
+                self.rows = []
             total = len(targets)
             no_file_count = 0
             for index, traveler in enumerate(targets, start=1):
                 traveler_id = str(traveler.get("id", ""))
-                rows, worker_error = await asyncio.to_thread(_scan_one_isolated, traveler, self.db.data_dir)
+                rows, worker_error = await asyncio.to_thread(
+                    _scan_one_isolated, traveler, self.db.data_dir)
                 if worker_error:
-                    rows = [{"traveler_id": traveler_id, "traveler_name": " ".join(str(traveler.get(k, "") or "").strip() for k in ("first_name", "last_name")).strip(), "source_file": "", "status": "ERROR", "review_required": True, "review_reason": worker_error}]
+                    rows = [{
+                        "traveler_id": traveler_id,
+                        "traveler_name": " ".join(
+                            str(traveler.get(k, "") or "").strip()
+                            for k in ("first_name", "last_name")).strip(),
+                        "source_file": "", "status": "ERROR",
+                        "review_required": True,
+                        "review_reason": worker_error,
+                    }]
                 if len(targets) == 1 and rows:
-                    self.rows = [r for r in self.rows if str(r.get("traveler_id", "")) != traveler_id]
+                    self.rows = [r for r in self.rows
+                                 if str(r.get("traveler_id", "")) != traveler_id]
                 self.rows.extend(rows)
-                if rows and rows[0].get("status") == "NO SCAN": no_file_count += 1
-                self.status.value = (f"Reading passport records… {index}/{total} completed. {no_file_count} folder(s) have no passport files. {len(self.rows)} result(s) accumulated.")
-                if index == 1 or index % 5 == 0 or index == total: self._render_rows(self.rows, self.table)
+                if rows and rows[0].get("status") == "NO SCAN":
+                    no_file_count += 1
+                self.status.value = (
+                    f"Reading passport records… {index}/{total} completed. "
+                    f"{no_file_count} folder(s) have no passport files. "
+                    f"{len(self.rows)} result(s) accumulated.")
+                if index == 1 or index % 5 == 0 or index == total:
+                    self._render()
                 self._status_update()
                 await asyncio.sleep(0)
-            valid = sum(1 for r in self.rows if r.get("status") in ("MRZ_OK", "VALIDATED"))
-            review = sum(1 for r in self.rows if r.get("status") == "REVIEW")
+            valid = sum(1 for r in self.rows
+                        if r.get("status") in ("MRZ_OK", "VALIDATED"))
+            review = sum(1 for r in self.rows
+                         if r.get("status") == "REVIEW")
             errors = sum(1 for r in self.rows if r.get("status") == "ERROR")
-            self.status.value = (f"Read {len(self.rows)} traveler record(s): {valid} MRZ-valid, {review} require review, {errors} OCR errors, {no_file_count} folder(s) with no passport files.")
-            self._render_rows(self.rows, self.table)
+            self.status.value = (
+                f"Read {len(self.rows)} traveler record(s): {valid} MRZ-valid, "
+                f"{review} require review, {errors} OCR errors, "
+                f"{no_file_count} folder(s) with no passport files. "
+                "No traveler CSV fields were changed.")
+            self._render()
             self._status_update()
+            log_event("PASSPORT_READER", "SCAN_SUCCESS", db=self.db,
+                      row_count=len(self.rows), validated=valid,
+                      review=review, errors=errors)
         except Exception as ex:
             traceback.print_exc()
             log_exception("PASSPORT_READER", "SCAN_FAILED", ex, db=self.db)
@@ -706,54 +773,65 @@ class PassportReaderTab:
         try:
             files = discover_files_in_folder(folder)
         except Exception as ex:
-            log_exception("PASSPORT_READER", "VERIFY_FOLDER_FAILED", ex, db=self.db)
+            log_exception("PASSPORT_READER", "VERIFY_FOLDER_FAILED", ex,
+                          db=self.db)
             self.local_status.value = f"Verify failed: {ex}"
             self._local_status_update()
             return
         if not files:
-            self.local_status.value = (f"No supported PDF/JPEG/PNG files found in {folder}")
+            self.local_status.value = (
+                f"No supported PDF/JPEG/PNG files found in {folder}")
         else:
             lines = [f"Verified {len(files)} file(s) in {folder}:"]
             for p in files[:20]:
                 try:
-                    lines.append(f"  • {p.name} ({p.stat().st_size // 1024} KB)")
+                    lines.append(
+                        f"  • {p.name} ({p.stat().st_size // 1024} KB)")
                 except OSError:
                     lines.append(f"  • {p.name} (unreadable)")
             if len(files) > 20:
                 lines.append(f"  … and {len(files) - 20} more")
             self.local_status.value = "\n".join(lines)
         self._local_status_update()
+        log_event("PASSPORT_READER", "VERIFY_LOCAL_FOLDER", db=self.db,
+                  folder=folder, file_count=len(files))
 
-    def scan_local_folder(self, e=None, file_paths=None):
+    def scan_local_folder(self, e=None):
         if self._local_scan_running:
-            self.local_status.value = "A folder read is already running. Please wait."
+            self.local_status.value = ("A folder read is already running. "
+                                       "Please wait.")
             self._local_status_update()
             return
-        
         folder = str(self.local_folder_path.value or "").strip()
-        if not file_paths and not folder:
-            self.local_status.value = "Enter a folder path or upload files first."
+        if not folder:
+            self.local_status.value = "Enter a folder path first."
             self._local_status_update()
             return
-            
         self._local_scan_running = True
-        self.local_status.value = "Reading files…"
+        self.local_status.value = f"Reading all files in {folder} …"
         self._local_status_update()
-        self._set_subtab("results")
-        
+        log_event("PASSPORT_READER", "LOCAL_SCAN_START", db=self.db,
+                  folder=folder)
         try:
-            self.page.run_task(self._local_scan_background, folder, file_paths)
+            self.page.run_task(self._local_scan_background, folder)
         except Exception as ex:
             self._local_scan_running = False
-            log_exception("PASSPORT_READER", "LOCAL_SCAN_QUEUE_FAILED", ex, db=self.db)
+            log_exception("PASSPORT_READER", "LOCAL_SCAN_QUEUE_FAILED", ex,
+                          db=self.db)
             self.local_status.value = f"Folder scan could not start: {ex}"
             self._local_status_update()
 
-    async def _local_scan_background(self, folder, file_paths=None):
+    async def _local_scan_background(self, folder):
         try:
-            rows, worker_error = await asyncio.to_thread(_scan_folder_isolated, folder, file_paths)
+            rows, worker_error = await asyncio.to_thread(
+                _scan_folder_isolated, folder)
             if worker_error:
-                rows = [{"traveler_id": f"local:{Path(folder).name or 'upload'}", "traveler_name": f"Local: {Path(folder).name or 'upload'}", "source_file": folder, "status": "ERROR", "review_required": True, "review_reason": worker_error}]
+                rows = [{
+                    "traveler_id": f"local:{Path(folder).name}",
+                    "traveler_name": f"Local: {Path(folder).name}",
+                    "source_file": folder, "status": "ERROR",
+                    "review_required": True, "review_reason": worker_error,
+                }]
             self.local_rows = rows
             self._render_rows(self.local_rows, self.local_table)
             statuses = [r.get("status") for r in rows]
@@ -761,11 +839,18 @@ class PassportReaderTab:
             review = sum(1 for s in statuses if s == "REVIEW")
             errors = sum(1 for s in statuses if s == "ERROR")
             no_scan = sum(1 for s in statuses if s == "NO SCAN")
-            self.local_status.value = (f"Read {len(rows)} file set(s): {valid} MRZ-valid, {review} review, {errors} errors, {no_scan} no-scan.")
+            self.local_status.value = (
+                f"Read {len(rows)} file set(s): {valid} MRZ-valid, "
+                f"{review} review, {errors} errors, {no_scan} no-scan. "
+                "Use CSV / Excel / PDF below to download.")
             self._local_status_update()
+            log_event("PASSPORT_READER", "LOCAL_SCAN_SUCCESS", db=self.db,
+                      folder=folder, row_count=len(rows),
+                      validated=valid, review=review, errors=errors)
         except Exception as ex:
             traceback.print_exc()
-            log_exception("PASSPORT_READER", "LOCAL_SCAN_FAILED", ex, db=self.db)
+            log_exception("PASSPORT_READER", "LOCAL_SCAN_FAILED", ex,
+                          db=self.db)
             self.local_status.value = f"Folder scan failed: {ex}"
             self._local_status_update()
         finally:
@@ -773,26 +858,48 @@ class PassportReaderTab:
 
     def _clear_reader(self, e=None):
         self.rows = []
-        self._render_rows(self.rows, self.table)
+        self.table.controls.clear()
+        try:
+            self.table.update()
+        except Exception:
+            pass
         self.status.value = "Results cleared."
         self._status_update()
 
     def _clear_local(self, e=None):
         self.local_rows = []
-        self._render_rows(self.local_rows, self.local_table)
+        self.local_table.controls.clear()
+        try:
+            self.local_table.update()
+        except Exception:
+            pass
         self.local_status.value = "Local folder results cleared."
         self._local_status_update()
 
     def _export_fields(self):
-        return ["traveler_id", "traveler_name", "passport_no", "surname", "given_names", "nationality", "date_of_birth", "sex", "passport_expiry", "issuing_country", "pages_read", "front_status", "back_status", "page_1_status", "last_page_status", "status", "mrz_valid", "review_required", "review_reason", "source_file", "source_files", "front_page_ocr", "back_page_ocr", "page_1_ocr", "page_2_ocr", "last_page_ocr", "page_ocr"]
+        return ["traveler_id", "traveler_name", "passport_no", "surname",
+                "given_names", "nationality", "date_of_birth", "sex",
+                "passport_expiry", "issuing_country", "pages_read",
+                "front_status", "back_status",
+                "page_1_status", "last_page_status",
+                "status", "mrz_valid", "review_required", "review_reason",
+                "source_file", "source_files",
+                "front_page_ocr", "back_page_ocr",
+                "page_1_ocr", "page_2_ocr", "last_page_ocr", "page_ocr"]
 
     def export(self, kind, local=False):
+        log_event("PASSPORT_READER", "EXPORT_START", db=self.db,
+                  kind=kind, local=local)
         rows = self.local_rows if local else self.rows
         if not rows:
-            (self.local_status if local else self.status).value = "Nothing to export — run a scan first."
+            log_event("PASSPORT_READER", "EXPORT_SKIPPED_NO_ROWS", db=self.db,
+                      kind=kind, local=local)
+            (self.local_status if local else self.status).value = \
+                "Nothing to export — run a scan first."
             (self._local_status_update if local else self._status_update)()
             return
-        out = Path(self.db.data_dir) / "exports" / ("passport_reader_local" if local else "passport_reader")
+        out = Path(self.db.data_dir) / "exports" / (
+            "passport_reader_local" if local else "passport_reader")
         out.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         prefix = "passport_reader_local" if local else "passport_reader"
@@ -801,7 +908,8 @@ class PassportReaderTab:
         try:
             if kind == "csv":
                 with path.open("w", newline="", encoding="utf-8-sig") as f:
-                    writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+                    writer = csv.DictWriter(f, fieldnames=fields,
+                                            extrasaction="ignore")
                     writer.writeheader()
                     writer.writerows(rows)
             elif kind == "xlsx":
@@ -811,16 +919,27 @@ class PassportReaderTab:
                 ws = wb.active
                 ws.title = "Passport Reader"
                 ws.append(fields)
-                for c in ws[1]: c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="1E3A8A"); c.alignment = Alignment(wrap_text=True)
-                for row in rows: ws.append([row.get(k, "") for k in fields])
+                for c in ws[1]:
+                    c.font = Font(bold=True, color="FFFFFF")
+                    c.fill = PatternFill("solid", fgColor="1E3A8A")
+                    c.alignment = Alignment(wrap_text=True)
+                for row in rows:
+                    ws.append([row.get(k, "") for k in fields])
                 ws.freeze_panes = "A2"
                 for col in ws.columns:
-                    ws.column_dimensions[col[0].column_letter].width = min(42, max(14, max(len(str(x.value or "")) for x in col) + 2))
+                    ws.column_dimensions[col[0].column_letter].width = \
+                        min(42,
+                            max(14,
+                                max(len(str(x.value or "")) for x in col) + 2))
                 wb.save(path)
             else:
                 self._export_pdf(rows, path)
-            url = send_file_to_user(self.page, str(path), f"Passport Reader {kind.upper()}" + (" (Local)" if local else ""))
-            if url: self.page.launch_url(url)
+            url = send_file_to_user(
+                self.page, str(path),
+                f"Passport Reader {kind.upper()}"
+                + (" (Local Folder)" if local else ""))
+            if url:
+                self.page.launch_url(url)
             msg = f"Exported {len(rows)} rows to {path.name}."
             if local:
                 self.local_status.value = msg
@@ -828,10 +947,15 @@ class PassportReaderTab:
             else:
                 self.status.value = msg
                 self._status_update()
+            log_event("PASSPORT_READER", "EXPORT_SUCCESS", db=self.db,
+                      kind=kind, local=local, row_count=len(rows),
+                      path=str(path))
         except Exception as ex:
             traceback.print_exc()
-            log_exception("PASSPORT_READER", "EXPORT_FAILED", ex, db=self.db, kind=kind, local=local, path=str(path))
-            (self.local_status if local else self.status).value = f"Export failed: {ex}"
+            log_exception("PASSPORT_READER", "EXPORT_FAILED", ex, db=self.db,
+                          kind=kind, local=local, path=str(path))
+            (self.local_status if local else self.status).value = \
+                f"Export failed: {ex}"
             (self._local_status_update if local else self._status_update)()
 
     def _export_pdf(self, rows, path):
@@ -839,17 +963,50 @@ class PassportReaderTab:
         from reportlab.lib.pagesizes import A3, landscape
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
         from reportlab.lib.units import mm
-        from reportlab.platypus import SimpleDocTemplate, LongTable, TableStyle, Paragraph, Spacer, PageBreak
+        from reportlab.platypus import (
+            SimpleDocTemplate, LongTable, TableStyle, Paragraph, Spacer,
+            PageBreak,
+        )
         styles = getSampleStyleSheet()
+        
         styleN = ParagraphStyle(name='Normal', fontSize=6, leading=7, wordWrap='CJK')
         styleH = ParagraphStyle(name='Heading', fontSize=6, leading=7, fontName='Helvetica-Bold', wordWrap='CJK')
-        doc = SimpleDocTemplate(str(path), pagesize=landscape(A3), leftMargin=8*mm, rightMargin=8*mm, topMargin=8*mm, bottomMargin=8*mm)
+        
+        doc = SimpleDocTemplate(str(path), pagesize=landscape(A3),
+                                leftMargin=8 * mm, rightMargin=8 * mm,
+                                topMargin=8 * mm, bottomMargin=8 * mm)
         page_w, _ = landscape(A3)
         usable = page_w - 16 * mm
-        col_defs = [("Traveler", "traveler"), ("Type", "type"), ("Code", "code"), ("Natl", "nationality"), ("Passport No", "passport_no"), ("Surname", "surname"), ("Given Name(s)", "given_names"), ("DOB", "dob"), ("Sex", "sex"), ("Place of Birth", "place_of_birth"), ("Place of Issue", "place_of_issue"), ("Date of Issue", "date_of_issue"), ("Expiry", "expiry"), ("MRZ", "mrz"), ("Barcode", "barcode"), ("Father", "father"), ("Mother", "mother"), ("Spouse", "spouse"), ("Address", "address"), ("Old Passport", "old_passport"), ("File No", "file_no"), ("Status", "status")]
+        
+        col_defs = [
+            ("Traveler", "traveler"),
+            ("Type", "type"),
+            ("Code", "code"),
+            ("Natl", "nationality"),
+            ("Passport No", "passport_no"),
+            ("Surname", "surname"),
+            ("Given Name(s)", "given_names"),
+            ("DOB", "dob"),
+            ("Sex", "sex"),
+            ("Place of Birth", "place_of_birth"),
+            ("Place of Issue", "place_of_issue"),
+            ("Date of Issue", "date_of_issue"),
+            ("Expiry", "expiry"),
+            ("MRZ", "mrz"),
+            ("Barcode", "barcode"),
+            ("Father", "father"),
+            ("Mother", "mother"),
+            ("Spouse", "spouse"),
+            ("Address", "address"),
+            ("Old Passport", "old_passport"),
+            ("File No", "file_no"),
+            ("Status", "status")
+        ]
+                  
         weights = [10, 2, 3, 3, 5, 6, 6, 4, 2, 8, 5, 5, 5, 12, 5, 6, 6, 6, 10, 6, 5, 3]
         total_weight = sum(weights)
         col_widths = [(w / total_weight) * usable for w in weights]
+
         data = []
         for r in rows:
             d = self._get_all_fields(r)
@@ -857,27 +1014,57 @@ class PassportReaderTab:
             for label, key in col_defs:
                 val = str(d.get(key, "") or "")
                 val = val.encode('ascii', 'ignore').decode('ascii')
+                
                 escaped_val = xml_escape(val).replace("\n", "<br/>")
                 row_data.append(Paragraph(escaped_val, styleN))
             data.append(row_data)
+
         header_row = [Paragraph(f"<b>{lbl}</b>", styleH) for lbl, _ in col_defs]
+            
         table = LongTable([header_row] + data, repeatRows=1, colWidths=col_widths)
-        table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white), ("GRID", (0, 0), (-1, -1), 0.25, colors.grey), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")])]))
-        story = [Paragraph("Passport Reader — Field Extraction Summary", styles["Title"]), Paragraph("English OCR only. 'OK' means MRZ check digits and nationality passed, not that names are correct. Verify every value against the original passport scan.", styles["BodyText"]), Spacer(1, 4), table]
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.grey),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1),
+             [colors.white, colors.HexColor("#f8fafc")]),
+        ]))
+        
+        story = [
+            Paragraph("Passport Reader — Field Extraction Summary", styles["Title"]),
+            Paragraph(
+                "English OCR only. 'OK' means MRZ check digits and nationality passed, "
+                "not that names are correct. Full OCR text is available on the detail "
+                "pages below. Verify every value against the original passport scan.",
+                styles["BodyText"]),
+            Spacer(1, 4),
+            table,
+        ]
+
         for r in rows:
-            front_raw = (r.get("front_page_ocr") or r.get("page_1_ocr") or "").strip()
-            back_raw = (r.get("back_page_ocr") or r.get("page_2_ocr") or r.get("last_page_ocr") or "").strip()
+            front_raw = (r.get("front_page_ocr")
+                         or r.get("page_1_ocr") or "").strip()
+            back_raw = (r.get("back_page_ocr")
+                        or r.get("page_2_ocr")
+                        or r.get("last_page_ocr") or "").strip()
             front = strip_mrz_text(front_raw)
             back = strip_mrz_text(back_raw)
-            if not front and not back: continue
+            if not front and not back:
+                continue
             story.append(PageBreak())
-            title = xml_escape(str(r.get("traveler_name") or r.get("traveler_id") or "Unknown traveler")).encode('ascii', 'ignore').decode('ascii')
+            title = xml_escape(
+                str(r.get("traveler_name") or r.get("traveler_id")
+                    or "Unknown traveler")).encode('ascii', 'ignore').decode('ascii')
             story.append(Paragraph(f"{title} — Full Text", styles["Heading2"]))
             if front:
                 story.append(Paragraph("Page 1 OCR (Front)", styles["Heading3"]))
-                story.append(Paragraph(xml_escape(front).encode('ascii', 'ignore').decode('ascii').replace("\n", "<br/>"), styles["BodyText"]))
+                story.append(Paragraph(
+                    xml_escape(front).encode('ascii', 'ignore').decode('ascii').replace("\n", "<br/>"), styles["BodyText"]))
                 story.append(Spacer(1, 8))
             if back:
                 story.append(Paragraph("Page 2 OCR (Back)", styles["Heading3"]))
-                story.append(Paragraph(xml_escape(back).encode('ascii', 'ignore').decode('ascii').replace("\n", "<br/>"), styles["BodyText"]))
+                story.append(Paragraph(
+                    xml_escape(back).encode('ascii', 'ignore').decode('ascii').replace("\n", "<br/>"), styles["BodyText"]))
+
         doc.build(story)
