@@ -474,15 +474,21 @@ def scan_travelers(travelers: list[dict], data_dir=None) -> list[dict]:
 
 
 def read_folder(folder_path, file_paths=None) -> list[dict]:
-    sources = file_paths if file_paths is not None else discover_files_in_folder(folder_path)
-    folder = Path(_clean(folder_path)).expanduser()
+    # If explicit file_paths are provided (e.g. from browser upload), use them directly
+    if file_paths:
+        sources = [Path(p).resolve() for p in file_paths if Path(p).is_file()]
+        folder = Path("Uploaded_Files")
+    else:
+        folder = Path(_clean(folder_path)).expanduser()
+        sources = discover_files_in_folder(folder)
+
     if not sources:
         return [{
-            "traveler_id": f"local:{folder.name or 'folder'}",
-            "traveler_name": f"Local: {folder.name or 'folder'}",
+            "traveler_id": "local:empty",
+            "traveler_name": "Local: No Files Found",
             "source_file": str(folder), "source_files": "",
             "status": "NO SCAN", "review_required": True,
-            "review_reason": "No PDF/JPEG/PNG files found in folder",
+            "review_reason": "No PDF/JPEG/PNG files found or uploaded",
             "mrz_valid": False, "pages_read": "",
             "front_status": "NOT READ", "back_status": "NOT READ",
             "front_page_ocr": "", "back_page_ocr": "",
@@ -490,12 +496,15 @@ def read_folder(folder_path, file_paths=None) -> list[dict]:
             "page_1_ocr": "", "last_page_ocr": "", "page_2_ocr": "",
             "page_ocr": "",
         }]
+
     synthetic = {
-        "id": f"local:{folder.name or 'folder'}",
+        "id": f"local:{folder.name}",
         "first_name": "Local",
-        "last_name": folder.name or "folder",
+        "last_name": folder.name,
     }
+    
+    # If multiple files are uploaded, process them as a single group
     row = read_passport(synthetic, sources[0], sources)
     row["traveler_id"] = synthetic["id"]
-    row["traveler_name"] = f"Local: {folder.name or 'folder'}"
+    row["traveler_name"] = f"Local: {folder.name}"
     return [row]
