@@ -41,7 +41,6 @@ _ISO3_CODES = {
 
 _MRZ_LINE_RE = re.compile(r"^[A-Z0-9<]{30,}$")
 
-# Keywords to check for correct rotation
 _KEYWORDS = [
     "EMIGRATION", "FATHER", "MOTHER", "ADDRESS", "PIN", "REPUBLIC",
     "INDIA", "SURNAME", "BIRTH", "PASSPORT", "NATIONALITY", "GUARDIAN"
@@ -240,7 +239,6 @@ def parse_mrz(text: str) -> dict:
 def _enhance_image(image):
     image = ImageOps.exif_transpose(image).convert("L")
     image = ImageOps.autocontrast(image)
-    # Upscale to ensure enough resolution for OSD and character recognition
     scale = max(1.0, 2000 / max(image.width, 1))
     if scale > 1.0:
         image = image.resize((int(image.width * scale), int(image.height * scale)),
@@ -277,7 +275,6 @@ def _ocr_page_image(image) -> str:
         raise RuntimeError(
             "OCR engine unavailable: install pytesseract and tesseract") from ex
 
-    # 1. Try Tesseract OSD
     try:
         osd = pytesseract.image_to_osd(image)
         match = re.search(r"Rotate: (\d+)", osd)
@@ -292,29 +289,23 @@ def _ocr_page_image(image) -> str:
     except Exception:
         pass
 
-    # 2. Run OCR on the (hopefully corrected) image
     text = _run_ocr(image, pytesseract)
-
-    # If we found English keywords (or a valid MRZ), it's upright!
+    
     if any(k in text.upper() for k in _KEYWORDS) or re.search(r"^[A-Z0-9<]{30,}$", text, re.MULTILINE):
         return text
 
-    # 3. Fallback: Try 180 degrees (upside down)
     text_180 = _run_ocr(image.rotate(180, expand=True), pytesseract)
     if any(k in text_180.upper() for k in _KEYWORDS) or re.search(r"^[A-Z0-9<]{30,}$", text_180, re.MULTILINE):
         return text_180
 
-    # 4. Fallback: Try 90 degrees
     text_90 = _run_ocr(image.rotate(-90, expand=True), pytesseract)
     if any(k in text_90.upper() for k in _KEYWORDS) or re.search(r"^[A-Z0-9<]{30,}$", text_90, re.MULTILINE):
         return text_90
 
-    # 5. Fallback: Try 270 degrees
     text_270 = _run_ocr(image.rotate(-270, expand=True), pytesseract)
     if any(k in text_270.upper() for k in _KEYWORDS) or re.search(r"^[A-Z0-9<]{30,}$", text_270, re.MULTILINE):
         return text_270
 
-    # If none worked, return the one with the most text
     return max([text, text_180, text_90, text_270], key=len)
 
 
@@ -416,7 +407,6 @@ def read_passport(traveler: dict, path: Path, page_paths=None) -> dict:
         parsed = parse_mrz(text)
         row.update(parsed)
 
-        # Fix OCR substitutions
         if str(row.get("nationality") or "") == "1ND":
             row["nationality"] = "IND"
 
