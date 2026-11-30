@@ -807,8 +807,16 @@ class PassportReaderTab:
             data["spouse"] = self._extract_back_field(
                 r"(?:name\s+of\s+spouse|spouse(?:'s)?\s+name)", back)
             if not any((data["father"], data["mother"], data["spouse"])):
+                # Local-folder/device scans use a synthetic traveler label
+                # (for example, "Local: uploads"). Always add the identity
+                # recovered from Page 1/MRZ so the holder's repeated name on
+                # the back page cannot become the Father field.
+                holder_identity = " ".join(
+                    value for value in (
+                        data.get("traveler"), data.get("surname"),
+                        data.get("given_names")) if value)
                 inferred = self._unlabeled_back_name_candidates(
-                    back, data["traveler"])
+                    back, holder_identity)
                 row["review_required"] = True
                 existing = str(row.get("review_reason") or "").strip()
                 note = ("Back-page family labels were not detected; verify "
