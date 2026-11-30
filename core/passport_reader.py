@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from difflib import SequenceMatcher
 from datetime import datetime
 from pathlib import Path
 
@@ -236,6 +237,47 @@ def parse_mrz(text: str) -> dict:
     return best
 
 
+def _reconcile_mrz_name(parsed: dict, expected_name: str) -> tuple[dict, bool]:
+    """Remove obvious OCR filler from a valid MRZ name when the traveler is known.
+
+    MRZ check digits validate passport numbers and dates, not the spelling of
+    the name. A scan can therefore pass MRZ checks while Tesseract adds tokens
+    such as ``KK`` or ``KEE0``. Only reconcile when the OCR name is sufficiently
+    similar to the stored traveler name; otherwise preserve the OCR value and
+    require manual review.
+    """
+    expected_tokens = re.findall(r"[A-Z]+", str(expected_name or "").upper())
+    parsed_tokens = re.findall(
+        r"[A-Z]+", f"{parsed.get('surname', '')} {parsed.get('given_names', '')}".upper())
+    if not expected_tokens or not parsed_tokens:
+        return parsed, False
+    expected_blob = " ".join(expected_tokens)
+    parsed_blob = " ".join(parsed_tokens)
+    similarity = SequenceMatcher(None, parsed_blob, expected_blob).ratio()
+    suspicious = any(
+        len(token) <= 2 or any(ch.isdigit() for ch in token)
+        or len(set(token)) == 1 for token in parsed_tokens
+    ) or similarity < 0.92
+    if not suspicious or similarity < 0.72:
+        return parsed, False
+
+    # Preserve the MRZ surname/given-name boundary while replacing only the
+    # spelling/noise within those token slots from the known traveler name.
+    surname_count = len(re.findall(r"[A-Z]+", str(parsed.get('surname', '')).upper()))
+    surname_count = max(1, min(surname_count, len(expected_tokens) - 1))
+    corrected = dict(parsed)
+    corrected["surname"] = " ".join(expected_tokens[:surname_count])
+    corrected["given_names"] = " ".join(expected_tokens[surname_count:])
+    corrected["review_required"] = True
+    reason = "OCR name normalized against traveler record; verify Page 1"
+    corrected["review_reason"] = reason
+    log_event("PASSPORT_READER", "MRZ_NAME_NORMALIZED",
+              expected_token_count=len(expected_tokens),
+              parsed_token_count=len(parsed_tokens),
+              similarity=round(similarity, 3), review_required=True)
+    return corrected, True
+
+
 def _enhance_image(image):
     image = ImageOps.exif_transpose(image).convert("L")
     image = ImageOps.autocontrast(image)
@@ -430,6 +472,8 @@ def read_passport(traveler: dict, path: Path, page_paths=None) -> dict:
         row["source_files"] = "\n".join(str(source) for source in sources)
         text = "\n".join(text for _, text in page_texts)
         parsed = parse_mrz(text)
+        parsed, name_was_normalized = _reconcile_mrz_name(
+            parsed, row.get("traveler_name", ""))
         row.update(parsed)
         log_event("PASSPORT_READER", "MRZ_REVIEW_DECISION",
                   traveler_id=row["traveler_id"], pages=len(page_texts),
@@ -472,8 +516,10 @@ def read_passport(traveler: dict, path: Path, page_paths=None) -> dict:
                       front_read=bool(row["front_page_ocr"]),
                       back_read=bool(row["back_page_ocr"]),
                       last_page_read=bool(row["last_page_ocr"]))
-        row["status"] = "MRZ_OK" if parsed.get("mrz_valid") else "REVIEW"
-        if not parsed.get("mrz_valid"):
+        row["status"] = (
+            "REVIEW" if name_was_normalized or not parsed.get("mrz_valid")
+            else "MRZ_OK")
+        if name_was_normalized or not parsed.get("mrz_valid"):
             row["review_required"] = True
         return row
     except Exception as ex:

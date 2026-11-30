@@ -690,6 +690,11 @@ class PassportReaderTab:
             words = re.findall(r"[A-Za-z]+", line)
             if not (2 <= len(words) <= 4):
                 continue
+            # Two-letter fragments are common sparse-OCR debris (for example
+            # "ET EE"), not reliable passport names. Do not shift valid
+            # Father/Mother values into the Spouse column because of them.
+            if any(len(word) < 3 for word in words):
+                continue
             if excluded.search(line) or re.search(r"\d", line):
                 continue
             normalized = " ".join(words).upper()
@@ -796,6 +801,15 @@ class PassportReaderTab:
             if not any((data["father"], data["mother"], data["spouse"])):
                 inferred = self._unlabeled_back_name_candidates(
                     back, data["traveler"])
+                row["review_required"] = True
+                existing = str(row.get("review_reason") or "").strip()
+                note = ("Back-page family labels were not detected; verify "
+                        "the original scan")
+                row["review_reason"] = f"{existing}; {note}" if existing else note
+                data["status"] = "REVIEW"
+                log_event("PASSPORT_READER", "BACK_PAGE_REVIEW_REQUIRED",
+                          db=self.db, candidate_count=len(inferred),
+                          label_fields_found=False, review_required=True)
                 if inferred:
                     # Standard Indian passport back-page order is father/legal
                     # guardian, mother, spouse. This is review-first: inferred
@@ -803,11 +817,9 @@ class PassportReaderTab:
                     keys = ("father", "mother", "spouse")
                     for key, value in zip(keys, inferred):
                         data[key] = value
-                    row["review_required"] = True
-                    existing = str(row.get("review_reason") or "").strip()
-                    note = ("Back-page labels were not detected; name order "
-                            "was inferred from OCR and must be verified")
-                    row["review_reason"] = f"{existing}; {note}" if existing else note
+                    note = ("Name order was inferred from OCR and must be "
+                            "verified")
+                    row["review_reason"] = f"{row['review_reason']}; {note}"
                     log_event("PASSPORT_READER", "BACK_UNLABELED_NAMES_INFERRED",
                               db=self.db, candidate_count=len(inferred),
                               assigned_fields=list(keys[:len(inferred)]),
