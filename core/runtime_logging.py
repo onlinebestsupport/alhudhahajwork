@@ -20,7 +20,7 @@ from pathlib import Path
 
 
 # [1.1] Build fingerprint — lets Railway logs prove which source is running
-APP_BUILD_ID = "2026-11-30-passport-amend-filter-v12"
+APP_BUILD_ID = "2026-12-01-passport-family-reconcile-v13"
 
 
 # [1.2] _safe — convert diagnostic values without exposing secrets

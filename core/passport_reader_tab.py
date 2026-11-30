@@ -820,17 +820,35 @@ class PassportReaderTab:
                 r"mother(?:'s)?\s+name)", back)
             data["spouse"] = self._extract_back_field(
                 r"(?:name\s+of\s+spouse|spouse(?:'s)?\s+name)", back)
+            # Local-folder/device scans use a synthetic traveler label (for
+            # example, "Local: uploads"). Always add the identity recovered
+            # from Page 1/MRZ so the holder's repeated name on the back page
+            # cannot become the Father field.
+            holder_identity = " ".join(
+                value for value in (
+                    data.get("traveler"), data.get("surname"),
+                    data.get("given_names")) if value)
+            inferred = self._unlabeled_back_name_candidates(
+                back, holder_identity)
+            existing_family = [data["father"], data["mother"], data["spouse"]]
+            if (len(inferred) >= 3 and any(existing_family)
+                    and all(not value or value.upper() in inferred
+                            for value in existing_family)):
+                # OCR can recognize a later label but miss the first one,
+                # shifting Mother/Spouse left. Three reliable ordered names
+                # provide enough evidence to restore the Indian passport
+                # order; still require manual review because labels were lost.
+                data["father"], data["mother"], data["spouse"] = inferred[:3]
+                row["review_required"] = True
+                data["status"] = "REVIEW"
+                existing = str(row.get("review_reason") or "").strip()
+                note = "Family fields reconciled from three ordered OCR candidates; verify labels"
+                row["review_reason"] = f"{existing}; {note}" if existing else note
+                log_event("PASSPORT_READER", "BACK_FIELD_ORDER_RECONCILED",
+                          db=self.db, candidate_count=len(inferred),
+                          assigned_fields=["father", "mother", "spouse"],
+                          review_required=True)
             if not any((data["father"], data["mother"], data["spouse"])):
-                # Local-folder/device scans use a synthetic traveler label
-                # (for example, "Local: uploads"). Always add the identity
-                # recovered from Page 1/MRZ so the holder's repeated name on
-                # the back page cannot become the Father field.
-                holder_identity = " ".join(
-                    value for value in (
-                        data.get("traveler"), data.get("surname"),
-                        data.get("given_names")) if value)
-                inferred = self._unlabeled_back_name_candidates(
-                    back, holder_identity)
                 row["review_required"] = True
                 existing = str(row.get("review_reason") or "").strip()
                 note = ("Back-page family labels were not detected; verify "
