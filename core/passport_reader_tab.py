@@ -639,7 +639,9 @@ class PassportReaderTab:
             if not match:
                 continue
             # Some scans place the value after ':' or '-' on the same line.
-            remainder = re.sub(r"^[\s:;,.\-]+", "", line[match.end():]).strip()
+            remainder = re.sub(r"^[\s:;,.\-/]+", "", line[match.end():]).strip()
+            remainder = re.sub(r"^legal\s+guardian\s*[:\-/]*\s*", "",
+                               remainder, flags=re.IGNORECASE)
             if remainder and not re.search(
                     r"\b(?:name|address|pin|old|file|mother|father|spouse|"
                     r"legal\s+guardian|guardian)\b", remainder, re.IGNORECASE):
@@ -654,13 +656,13 @@ class PassportReaderTab:
                             re.IGNORECASE):
                         break
                     candidate = re.sub(r"[^A-Za-z .'-]", " ", candidate)
-                    candidate = self._clean_ocr_noise(re.sub(r"\s+", " ", candidate))
+                    candidate = self._clean_back_name_value(candidate)
                     if not candidate or len(candidate.replace(" ", "")) < 2:
                         continue
                     value = candidate
                     break
             value = re.sub(r"[^A-Za-z .'-]", " ", value)
-            value = self._clean_ocr_noise(re.sub(r"\s+", " ", value))
+            value = self._clean_back_name_value(value)
             if len(value.replace(" ", "")) >= 2:
                 log_event("PASSPORT_READER", "BACK_FIELD_EXTRACTED", db=self.db,
                           field=label[:80], source_line=index + 1,
@@ -672,6 +674,15 @@ class PassportReaderTab:
         log_event("PASSPORT_READER", "BACK_FIELD_SKIPPED", db=self.db,
                   field=label[:80], reason="label_not_found")
         return ""
+
+    def _clean_back_name_value(self, text):
+        """Clean known OCR debris without deleting legitimate short name tokens."""
+        value = re.sub(r"\s+", " ", str(text or "")).strip()
+        value = re.sub(r"^(?:aj|ea|rie|ie|ag|uk|totes|cos)\s+", "",
+                       value, flags=re.IGNORECASE)
+        value = re.sub(r"\s+(?:aj|ea|rie|ie|ag|uk|totes|cos|eee)[.:]?$", "",
+                       value, flags=re.IGNORECASE)
+        return value.strip()
 
     def _unlabeled_back_name_candidates(self, text, traveler_name=""):
         """Find separated name-like lines when OCR drops every back-page label."""
@@ -688,7 +699,7 @@ class PassportReaderTab:
             line = re.sub(r"\s+", " ", str(raw or "")).strip()
             line = re.sub(r"^\[.*?\]$", "", line).strip()
             words = re.findall(r"[A-Za-z]+", line)
-            if not (2 <= len(words) <= 4):
+            if not (1 <= len(words) <= 4):
                 continue
             # Two-letter fragments are common sparse-OCR debris (for example
             # "ET EE"), not reliable passport names. Do not shift valid
@@ -799,10 +810,11 @@ class PassportReaderTab:
 
         if back:
             data["father"] = self._extract_back_field(
-                r"(?:name\s+of\s+father|name\s+of\s+fath(?:er|e)|"
+                r"(?:name\s+of\s+father(?:\s*/?\s*legal\s+guardian)?|"
+                r"name\s+of\s+fath(?:er|e)?|"
                 r"father(?:'s)?\s+name)", back)
             data["mother"] = self._extract_back_field(
-                r"(?:name\s+of\s+mother|name\s+of\s+mothe|"
+                r"(?:name\s+of\s+mother|name\s+of\s+moth(?:er|e)?|"
                 r"mother(?:'s)?\s+name)", back)
             data["spouse"] = self._extract_back_field(
                 r"(?:name\s+of\s+spouse|spouse(?:'s)?\s+name)", back)
@@ -826,7 +838,7 @@ class PassportReaderTab:
                 log_event("PASSPORT_READER", "BACK_PAGE_REVIEW_REQUIRED",
                           db=self.db, candidate_count=len(inferred),
                           label_fields_found=False, review_required=True)
-                if inferred:
+                if len(inferred) >= 2:
                     # Standard Indian passport back-page order is father/legal
                     # guardian, mother, spouse. This is review-first: inferred
                     # values are surfaced but the row is explicitly flagged.
@@ -839,6 +851,11 @@ class PassportReaderTab:
                     log_event("PASSPORT_READER", "BACK_UNLABELED_NAMES_INFERRED",
                               db=self.db, candidate_count=len(inferred),
                               assigned_fields=list(keys[:len(inferred)]),
+                              review_required=True)
+                elif inferred:
+                    log_event("PASSPORT_READER", "BACK_PAGE_UNMAPPED_TEXT",
+                              db=self.db, candidate_count=len(inferred),
+                              reason="single_unlabeled_name_not_assigned",
                               review_required=True)
             log_event("PASSPORT_READER", "BACK_PAGE_FIELDS_EXTRACTED", db=self.db,
                       father_found=bool(data["father"]),
