@@ -347,7 +347,29 @@ class PassportReaderTab:
                 self._button("Clear", self._icon("DELETE", "CLEAR"),
                              "#b91c1c", self._clear_reader),
             ], wrap=True, spacing=6),
+            ft.Container(
+                content=ft.Column([
+                    ft.Text("How to scan passports correctly", size=11,
+                            weight=ft.FontWeight.BOLD, color="#1e3a8a"),
+                    ft.Text(
+                        "1. Each traveler folder must contain the complete "
+                        "passport: Page 1 (photo/details) and Page 2 (back page).\n"
+                        "2. For phone files, use Select Files from Device and "
+                        "select both pages together; PDF, JPG, JPEG, and PNG are supported.\n"
+                        "3. Keep the whole page visible, in focus, without glare, "
+                        "cropping, or heavy compression. Any page orientation is supported.\n"
+                        "4. Read All scans folders one by one. Keep this page open and "
+                        "wait for the folder progress to finish.\n"
+                        "5. Always compare Father/Mother/Spouse, address, old passport, "
+                        "and File No. with the original scan. REVIEW means manual checking is required.",
+                        size=10, color="#475569"),
+                ], spacing=3),
+                padding=8, bgcolor="#eff6ff",
+                border=ft.Border.all(1, "#bfdbfe"), border_radius=8),
         ], spacing=8, scroll=ft.ScrollMode.AUTO, expand=True)
+        log_event("PASSPORT_READER", "SCAN_INSTRUCTIONS_VISIBLE", db=self.db,
+                  instruction_version="v1", supports_orientation=True,
+                  supports_mixed_files=True)
 
         self._local_panel = self._build_local_panel()
 
@@ -651,6 +673,34 @@ class PassportReaderTab:
                   field=label[:80], reason="label_not_found")
         return ""
 
+    def _unlabeled_back_name_candidates(self, text, traveler_name=""):
+        """Find separated name-like lines when OCR drops every back-page label."""
+        traveler_tokens = {
+            token.upper() for token in re.findall(r"[A-Za-z]+", traveler_name or "")
+        }
+        excluded = re.compile(
+            r"(?:emigration|check|required|address|passport|file|pin|india|"
+            r"tamil|nadu|street|road|nagar|chennai|old|name|father|mother|"
+            r"spouse|guardian)", re.IGNORECASE)
+        candidates = []
+        seen = set()
+        for raw in str(text or "").splitlines():
+            line = re.sub(r"\s+", " ", str(raw or "")).strip()
+            line = re.sub(r"^\[.*?\]$", "", line).strip()
+            words = re.findall(r"[A-Za-z]+", line)
+            if not (2 <= len(words) <= 4):
+                continue
+            if excluded.search(line) or re.search(r"\d", line):
+                continue
+            normalized = " ".join(words).upper()
+            if set(words).issubset(traveler_tokens):
+                continue
+            if normalized in seen or len(normalized) < 5:
+                continue
+            seen.add(normalized)
+            candidates.append(" ".join(words).upper())
+        return candidates[:3]
+
     def _get_all_fields(self, row):
         """Extract every single field. Prioritizes MRZ for accuracy."""
         front = strip_mrz_text(row.get("front_page_ocr") or row.get("page_1_ocr") or "")
@@ -743,6 +793,25 @@ class PassportReaderTab:
                 r"mother(?:'s)?\s+name)", back)
             data["spouse"] = self._extract_back_field(
                 r"(?:name\s+of\s+spouse|spouse(?:'s)?\s+name)", back)
+            if not any((data["father"], data["mother"], data["spouse"])):
+                inferred = self._unlabeled_back_name_candidates(
+                    back, data["traveler"])
+                if inferred:
+                    # Standard Indian passport back-page order is father/legal
+                    # guardian, mother, spouse. This is review-first: inferred
+                    # values are surfaced but the row is explicitly flagged.
+                    keys = ("father", "mother", "spouse")
+                    for key, value in zip(keys, inferred):
+                        data[key] = value
+                    row["review_required"] = True
+                    existing = str(row.get("review_reason") or "").strip()
+                    note = ("Back-page labels were not detected; name order "
+                            "was inferred from OCR and must be verified")
+                    row["review_reason"] = f"{existing}; {note}" if existing else note
+                    log_event("PASSPORT_READER", "BACK_UNLABELED_NAMES_INFERRED",
+                              db=self.db, candidate_count=len(inferred),
+                              assigned_fields=list(keys[:len(inferred)]),
+                              review_required=True)
             log_event("PASSPORT_READER", "BACK_PAGE_FIELDS_EXTRACTED", db=self.db,
                       father_found=bool(data["father"]),
                       mother_found=bool(data["mother"]),
