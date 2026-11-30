@@ -751,12 +751,16 @@ class PassportReaderTab:
             elif "MUMBAI" in clean_front:
                 data["place_of_issue"] = "MUMBAI"
 
-            if not data["place_of_birth"]:
-                m = re.search(r"(?:Place of Birth|Birth)[^\n]*\n\s*([A-Za-z][A-Za-z\s,]+)", front, re.IGNORECASE)
-                if m: 
-                    pob = self._clean_ocr_noise(m.group(1))
-                    if len(pob) > 5 and "tae" not in pob.lower():
-                        data["place_of_birth"] = pob
+            m = re.search(
+                r"(?:Place\s+of\s+Bir\w*|Place\s+of\s+Birth|Birth)"
+                r"[^\n]*\n\s*([A-Za-z][A-Za-z ,.-]*)",
+                front, re.IGNORECASE)
+            if m:
+                # Do not use the generic name cleaner here: legitimate place
+                # endings such as "NADU" look like short OCR noise tokens.
+                pob = re.sub(r"\s+", " ", m.group(1)).strip()
+                if len(pob) > 5 and "tae" not in pob.lower():
+                    data["place_of_birth"] = pob.strip(" ,.-").upper()
             
             if not data["place_of_issue"]:
                 m = re.search(r"(?:Place of Issu|Place of Iss)[^\n]*\n\s*([A-Za-z][A-Za-z\s,]+)", front, re.IGNORECASE)
@@ -767,8 +771,12 @@ class PassportReaderTab:
             
             if len(parsed_dates) >= 2:
                 try:
-                    sorted_dates = sorted(parsed_dates, key=lambda d: datetime.strptime(d, "%d/%m/%Y"))
-                    data["date_of_issue"] = sorted_dates[0]
+                    dob_date = datetime.strptime(data["dob"], "%d-%m-%Y").strftime("%d/%m/%Y") if data["dob"] else ""
+                    expiry_date = datetime.strptime(data["expiry"], "%d-%m-%Y").strftime("%d/%m/%Y") if data["expiry"] else ""
+                    issue_candidates = [d for d in parsed_dates
+                                        if d not in {dob_date, expiry_date}]
+                    if issue_candidates:
+                        data["date_of_issue"] = issue_candidates[0]
                 except Exception:
                     data["date_of_issue"] = parsed_dates[0]
 
