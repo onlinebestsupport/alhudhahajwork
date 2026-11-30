@@ -956,8 +956,31 @@ class PassportReaderTab:
             no_file_count = 0
             for index, traveler in enumerate(targets, start=1):
                 traveler_id = str(traveler.get("id", ""))
-                rows, worker_error = await asyncio.to_thread(
-                    _scan_one_isolated, traveler, self.db.data_dir)
+                traveler_name = " ".join(
+                    str(traveler.get(k, "") or "").strip()
+                    for k in ("first_name", "last_name")).strip()
+                log_event("PASSPORT_READER", "SCAN_ITEM_START", db=self.db,
+                          index=index, total=total, traveler_id=traveler_id,
+                          traveler_name=traveler_name[:80])
+                self.status.value = (
+                    f"Reading folder {index}/{total}: {traveler_name or traveler_id} …")
+                self._status_update()
+                worker_task = asyncio.create_task(asyncio.to_thread(
+                    _scan_one_isolated, traveler, self.db.data_dir))
+                heartbeat = 0
+                while not worker_task.done():
+                    await asyncio.sleep(1)
+                    heartbeat += 1
+                    if heartbeat % 15 == 0:
+                        log_event("PASSPORT_READER", "SCAN_ITEM_HEARTBEAT",
+                                  db=self.db, index=index, total=total,
+                                  traveler_id=traveler_id,
+                                  elapsed_seconds=heartbeat)
+                    self.status.value = (
+                        f"Reading folder {index}/{total}: {traveler_name or traveler_id} "
+                        f"({heartbeat}s)…")
+                    self._status_update()
+                rows, worker_error = await worker_task
                 if worker_error:
                     rows = [{
                         "traveler_id": traveler_id,
@@ -968,6 +991,15 @@ class PassportReaderTab:
                         "review_required": True,
                         "review_reason": worker_error,
                     }]
+                    log_event("PASSPORT_READER", "SCAN_ITEM_FAILED", level="ERROR",
+                              db=self.db, index=index, total=total,
+                              traveler_id=traveler_id,
+                              reason=worker_error[:240])
+                else:
+                    log_event("PASSPORT_READER", "SCAN_ITEM_COMPLETE", db=self.db,
+                              index=index, total=total, traveler_id=traveler_id,
+                              row_count=len(rows),
+                              status=str(rows[0].get("status", "")) if rows else "EMPTY")
                 if len(targets) == 1 and rows:
                     self.rows = [r for r in self.rows
                                  if str(r.get("traveler_id", "")) != traveler_id]
@@ -1064,15 +1096,35 @@ class PassportReaderTab:
 
     async def _local_scan_background(self, folder):
         try:
-            rows, worker_error = await asyncio.to_thread(
-                _scan_folder_isolated, folder)
+            log_event("PASSPORT_READER", "LOCAL_SCAN_WORKER_START", db=self.db,
+                      folder=folder)
+            worker_task = asyncio.create_task(asyncio.to_thread(
+                _scan_folder_isolated, folder))
+            heartbeat = 0
+            while not worker_task.done():
+                await asyncio.sleep(1)
+                heartbeat += 1
+                if heartbeat % 15 == 0:
+                    log_event("PASSPORT_READER", "LOCAL_SCAN_HEARTBEAT",
+                              db=self.db, folder=folder,
+                              elapsed_seconds=heartbeat)
+                self.local_status.value = (
+                    f"Reading files from {folder} ({heartbeat}s)…")
+                self._local_status_update()
+            rows, worker_error = await worker_task
             if worker_error:
                 rows = [{
                     "traveler_id": f"local:{Path(folder).name}",
                     "traveler_name": f"Local: {Path(folder).name}",
                     "source_file": folder, "status": "ERROR",
-                    "review_required": True, "review_reason": worker_error,
+                        "review_required": True, "review_reason": worker_error,
                 }]
+                log_event("PASSPORT_READER", "LOCAL_SCAN_WORKER_FAILED",
+                          level="ERROR", db=self.db, folder=folder,
+                          reason=worker_error[:240])
+            else:
+                log_event("PASSPORT_READER", "LOCAL_SCAN_WORKER_COMPLETE",
+                          db=self.db, folder=folder, row_count=len(rows))
             self.local_rows = rows
             self._render_rows(self.local_rows, self.local_table)
             statuses = [r.get("status") for r in rows]
