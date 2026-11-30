@@ -684,6 +684,16 @@ class PassportReaderTab:
                        value, flags=re.IGNORECASE)
         return value.strip()
 
+    def _append_review_reason(self, row, note):
+        """Add a diagnostic once; repeated rendering must not mutate the row."""
+        note = re.sub(r"\s+", " ", str(note or "")).strip()
+        if not note:
+            return
+        existing = re.sub(r"\s+", " ",
+                          str(row.get("review_reason") or "")).strip()
+        if note not in existing:
+            row["review_reason"] = f"{existing}; {note}" if existing else note
+
     def _unlabeled_back_name_candidates(self, text, traveler_name=""):
         """Find separated name-like lines when OCR drops every back-page label."""
         traveler_tokens = {
@@ -841,19 +851,17 @@ class PassportReaderTab:
                 data["father"], data["mother"], data["spouse"] = inferred[:3]
                 row["review_required"] = True
                 data["status"] = "REVIEW"
-                existing = str(row.get("review_reason") or "").strip()
                 note = "Family fields reconciled from three ordered OCR candidates; verify labels"
-                row["review_reason"] = f"{existing}; {note}" if existing else note
+                self._append_review_reason(row, note)
                 log_event("PASSPORT_READER", "BACK_FIELD_ORDER_RECONCILED",
                           db=self.db, candidate_count=len(inferred),
                           assigned_fields=["father", "mother", "spouse"],
                           review_required=True)
             if not any((data["father"], data["mother"], data["spouse"])):
                 row["review_required"] = True
-                existing = str(row.get("review_reason") or "").strip()
                 note = ("Back-page family labels were not detected; verify "
                         "the original scan")
-                row["review_reason"] = f"{existing}; {note}" if existing else note
+                self._append_review_reason(row, note)
                 data["status"] = "REVIEW"
                 log_event("PASSPORT_READER", "BACK_PAGE_REVIEW_REQUIRED",
                           db=self.db, candidate_count=len(inferred),
@@ -867,7 +875,7 @@ class PassportReaderTab:
                         data[key] = value
                     note = ("Name order was inferred from OCR and must be "
                             "verified")
-                    row["review_reason"] = f"{row['review_reason']}; {note}"
+                    self._append_review_reason(row, note)
                     log_event("PASSPORT_READER", "BACK_UNLABELED_NAMES_INFERRED",
                               db=self.db, candidate_count=len(inferred),
                               assigned_fields=list(keys[:len(inferred)]),
@@ -948,7 +956,6 @@ class PassportReaderTab:
             ("Address", data["address"]),
             ("Old Passport", data["old_passport"]),
             ("File No", data["file_no"]),
-            ("Review reason", row.get("review_reason")),
         ]
         details = [
             ft.Row([
