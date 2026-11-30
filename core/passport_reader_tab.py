@@ -692,7 +692,9 @@ class PassportReaderTab:
         excluded = re.compile(
             r"(?:emigration|check|required|address|passport|file|pin|india|"
             r"tamil|nadu|street|road|nagar|chennai|old|name|father|mother|"
-            r"spouse|guardian)", re.IGNORECASE)
+            r"spouse|guardian|amend|amended|remark|remarks|observation|"
+            r"observations|cancel|cancelled|void|signature|stamp)",
+            re.IGNORECASE)
         candidates = []
         seen = set()
         for raw in str(text or "").splitlines():
