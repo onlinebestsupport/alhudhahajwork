@@ -1418,7 +1418,7 @@ class TravelerDialog:
         ]
 
         btn_sync = ft.Button(
-            content=ft.Text("🔄 Sync Files", size=11),
+            content=ft.Text("↻ Refresh status", size=11),
             on_click=lambda e: self._sync_all_docs(),
             height=34, bgcolor="#3498db", color=ft.Colors.WHITE,
             style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8))
@@ -1429,21 +1429,20 @@ class TravelerDialog:
             status_lbl = ft.Text("No file", size=11, color="#95a5a6")
             self.doc_status_labels[key] = status_lbl
 
-            btn_flet = ft.Button(
-                content=ft.Text("📎 Pick", size=11),
-                on_click=lambda e, k=key: self.choose_document(k),
-                height=34, bgcolor="#16a085", color=ft.Colors.WHITE,
-                style=ft.ButtonStyle(
-                    shape=ft.RoundedRectangleBorder(radius=8)),
-            )
-
-            btn_browser = ft.Button(
-                content=ft.Text("🌐", size=11),
-                on_click=lambda e, k=key: self._open_browser_upload(k),
-                height=34, bgcolor="#7c3aed", color=ft.Colors.WHITE,
-                tooltip="Open in browser (mobile-friendly)",
-                style=ft.ButtonStyle(
-                    shape=ft.RoundedRectangleBorder(radius=8)),
+            btn_upload = ft.PopupMenuButton(
+                icon=ft.Icons.UPLOAD_FILE,
+                icon_color="#ffffff",
+                tooltip="Upload document",
+                bgcolor="#16a085",
+                items=[
+                    ft.PopupMenuItem(
+                        content=ft.Text("📎 Select from device"),
+                        on_click=lambda e, k=key: self.choose_document(k)),
+                    ft.PopupMenuItem(
+                        content=ft.Text("🌐 Browser upload (mobile)"),
+                        on_click=lambda e, k=key:
+                        self._open_browser_upload(k)),
+                ],
             )
             
             btn_delete = ft.IconButton(
@@ -1457,8 +1456,7 @@ class TravelerDialog:
             doc_rows.append(
                 ft.Row([
                     ft.Text(f"{icon} {lbl}", size=11, width=150),
-                    btn_flet,
-                    btn_browser,
+                    btn_upload,
                     btn_delete,
                     status_lbl,
                 ], spacing=6, wrap=True,
@@ -1468,7 +1466,7 @@ class TravelerDialog:
             controls=[
                 section_header("5. DOCUMENT UPLOADS"),
                 ft.Row([
-                    ft.Text("📎 = picker · 🌐 = browser upload", 
+                    ft.Text("⬆ Upload = choose method · ↻ Refresh = rescan",
                             size=9, color="#64748b", italic=True),
                     ft.Container(expand=True),
                     btn_sync
