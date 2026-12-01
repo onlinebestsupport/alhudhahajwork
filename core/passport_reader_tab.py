@@ -1047,15 +1047,22 @@ class PassportReaderTab:
         return ft.Container(
             content=ft.Column([
                 ft.Text(label, size=10, weight=ft.FontWeight.BOLD, color=fg),
-                ft.Text("Passport OCR", size=9, color=fg,
-                        weight=ft.FontWeight.BOLD),
-                ft.Text(str(comparison["ocr"] or "—"), size=10,
-                        color=fg, selectable=True, no_wrap=False),
-                ft.Text(
-                    comparison.get("traveler_label", "Traveler record"),
-                    size=9, color=fg, weight=ft.FontWeight.BOLD),
-                ft.Text(str(comparison["traveler"] or "—"), size=10,
-                        color=fg, selectable=True, no_wrap=False),
+                ft.ResponsiveRow([
+                    ft.Container(content=ft.Column([
+                        ft.Text("Passport OCR", size=9, color=fg,
+                                weight=ft.FontWeight.BOLD),
+                        ft.Text(str(comparison["ocr"] or "—"), size=10,
+                                color=fg, selectable=True, no_wrap=False),
+                    ], spacing=1), col={"xs": 6, "sm": 6}),
+                    ft.Container(content=ft.Column([
+                        ft.Text(
+                            comparison.get("traveler_label",
+                                          "Traveler record"),
+                            size=9, color=fg, weight=ft.FontWeight.BOLD),
+                        ft.Text(str(comparison["traveler"] or "—"), size=10,
+                                color=fg, selectable=True, no_wrap=False),
+                    ], spacing=1), col={"xs": 6, "sm": 6}),
+                ], spacing=4, run_spacing=4),
             ], spacing=2),
             padding=5, bgcolor=bg, border_radius=4,
             border=ft.Border.all(1, "#ef4444" if mismatch else "#dbeafe"),
@@ -1593,10 +1600,10 @@ class PassportReaderTab:
         from reportlab.platypus import SimpleDocTemplate, LongTable, TableStyle, Paragraph, Spacer
         styles = getSampleStyleSheet()
 
-        styleN = ParagraphStyle(name="ComparisonNormal", fontSize=8,
-                                leading=10, wordWrap="CJK")
-        styleH = ParagraphStyle(name="ComparisonHeading", fontSize=8,
-                                leading=10, fontName="Helvetica-Bold",
+        styleN = ParagraphStyle(name="ComparisonNormal", fontSize=6,
+                                leading=7, wordWrap="CJK")
+        styleH = ParagraphStyle(name="ComparisonHeading", fontSize=6,
+                                leading=7, fontName="Helvetica-Bold",
                                 textColor=colors.white, wordWrap="CJK")
         styleTitle = ParagraphStyle(name="ComparisonTitle", parent=styles["Title"],
                                     fontSize=16, leading=19)
@@ -1606,43 +1613,40 @@ class PassportReaderTab:
         page_w, _ = landscape(A4)
         usable = page_w - 16 * mm
         fields = self._comparison_field_order()
-        data = [[Paragraph("Traveler", styleH),
-                 Paragraph("Passport field comparison", styleH),
-                 Paragraph("Result", styleH)]]
-        mismatch_rows = []
+        headers = ["Traveler", "Record"] + [
+            f"{field.replace('_', ' ').title()} / "
+            f"{self._traveler_form_label(field)}" for field in fields]
+        data = [[Paragraph(xml_escape(header), styleH) for header in headers]]
+        mismatch_cells = []
         for r in rows:
             d = self._get_all_fields(r)
             comparisons = self._build_comparisons(r, d)
             values = self._comparison_values(r, d)
             traveler_title = str(d.get("traveler") or r.get("traveler_id") or "Unknown")
-            for field in fields:
+            ocr_row = [Paragraph(xml_escape(traveler_title), styleN),
+                       Paragraph("Passport OCR", styleN)]
+            traveler_row = [Paragraph(xml_escape(traveler_title), styleN),
+                            Paragraph("Traveler form", styleN)]
+            ocr_index = len(data)
+            traveler_index = ocr_index + 1
+            for column_index, field in enumerate(fields, start=2):
                 ocr_value = str(d.get(field, "") or "")
                 traveler_value = str(values.get(field, ("", "", False))[1] or "")
                 comparison = comparisons.get(field)
-                result = ("MATCH" if comparison and comparison["match"]
-                          else "MISMATCH" if comparison else "NOT COMPARED")
-                row_index = len(data)
-                if result == "MISMATCH":
-                    mismatch_rows.append(row_index)
-                mismatch = result == "MISMATCH"
-                value_color = "#ffffff" if mismatch else "#1f2937"
-                label_color = "#ffffff" if mismatch else "#2563eb"
-                comparison_html = (
-                    f"<font color='{value_color}'><b>Passport OCR</b><br/>"
-                    f"{xml_escape(ocr_value).replace(chr(10), '<br/>')}<br/>"
-                    f"<font color='{label_color}'><b>"
-                    f"{xml_escape(self._traveler_form_label(field))}</b></font><br/>"
-                    f"<font color='{value_color}'>{xml_escape(traveler_value).replace(chr(10), '<br/>')}"
-                    "</font></font>"
-                )
-                data.append([
-                    Paragraph(xml_escape(traveler_title), styleN),
-                    Paragraph(
-                        f"<b>{xml_escape(field.replace('_', ' ').title())}</b><br/>"
-                        f"{comparison_html}", styleN),
-                    Paragraph(result, styleN),
-                ])
-        col_widths = [usable * 0.22, usable * 0.68, usable * 0.10]
+                ocr_row.append(Paragraph(xml_escape(ocr_value).replace("\n", "<br/>"), styleN))
+                traveler_row.append(Paragraph(xml_escape(traveler_value).replace("\n", "<br/>"), styleN))
+                if comparison and not comparison["match"]:
+                    mismatch_cells.extend([
+                        (ocr_index, column_index),
+                        (traveler_index, column_index),
+                    ])
+            data.extend([ocr_row, traveler_row])
+        # Give long address fields more room while keeping every required
+        # comparison column visible and fitting automatically on the page.
+        base_widths = [26, 18] + [14] * len(fields)
+        base_widths[base_widths.index(max(base_widths))] = 30
+        scale = usable / sum(base_widths)
+        col_widths = [width * scale for width in base_widths]
         table = LongTable(data, repeatRows=1, colWidths=col_widths)
         commands = [
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
@@ -1650,16 +1654,19 @@ class PassportReaderTab:
             ("GRID", (0, 0), (-1, -1), 0.35, colors.grey),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ]
-        for row_index in mismatch_rows:
+        for row_index, column_index in mismatch_cells:
             commands.extend([
-                ("BACKGROUND", (0, row_index), (-1, row_index), colors.HexColor("#b91c1c")),
-                ("TEXTCOLOR", (0, row_index), (-1, row_index), colors.white),
+                ("BACKGROUND", (column_index, row_index),
+                 (column_index, row_index), colors.HexColor("#b91c1c")),
+                ("TEXTCOLOR", (column_index, row_index),
+                 (column_index, row_index), colors.white),
             ])
         table.setStyle(TableStyle(commands))
         story = [
             Paragraph("Passport Reader — OCR and Traveler Record Comparison", styleTitle),
-            Paragraph("Passport OCR is followed by the corresponding Traveler-form record. "
-                      "Red rows identify mismatches. Raw page OCR text is intentionally excluded.",
+            Paragraph("Each passport uses two aligned rows: Passport OCR followed by the "
+                      "Traveler form record. Red cells identify mismatches. Raw page OCR "
+                      "text is intentionally excluded.",
                       styles["BodyText"]),
             Spacer(1, 5), table,
         ]
