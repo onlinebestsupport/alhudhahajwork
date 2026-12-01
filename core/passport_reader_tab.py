@@ -1607,10 +1607,7 @@ class PassportReaderTab:
         usable = page_w - 16 * mm
         fields = self._comparison_field_order()
         data = [[Paragraph("Traveler", styleH),
-                 Paragraph("Passport field", styleH),
-                 Paragraph("Passport OCR", styleH),
-                 Paragraph("Traveler form field", styleH),
-                 Paragraph("Traveler record", styleH),
+                 Paragraph("Passport field comparison", styleH),
                  Paragraph("Result", styleH)]]
         mismatch_rows = []
         for r in rows:
@@ -1627,16 +1624,25 @@ class PassportReaderTab:
                 row_index = len(data)
                 if result == "MISMATCH":
                     mismatch_rows.append(row_index)
+                mismatch = result == "MISMATCH"
+                value_color = "#ffffff" if mismatch else "#1f2937"
+                label_color = "#ffffff" if mismatch else "#2563eb"
+                comparison_html = (
+                    f"<font color='{value_color}'><b>Passport OCR</b><br/>"
+                    f"{xml_escape(ocr_value).replace(chr(10), '<br/>')}<br/>"
+                    f"<font color='{label_color}'><b>"
+                    f"{xml_escape(self._traveler_form_label(field))}</b></font><br/>"
+                    f"<font color='{value_color}'>{xml_escape(traveler_value).replace(chr(10), '<br/>')}"
+                    "</font></font>"
+                )
                 data.append([
                     Paragraph(xml_escape(traveler_title), styleN),
-                    Paragraph(xml_escape(field.replace("_", " ").title()), styleN),
-                    Paragraph(xml_escape(ocr_value).replace("\n", "<br/>"), styleN),
-                    Paragraph(xml_escape(self._traveler_form_label(field)), styleN),
-                    Paragraph(xml_escape(traveler_value).replace("\n", "<br/>"), styleN),
+                    Paragraph(
+                        f"<b>{xml_escape(field.replace('_', ' ').title())}</b><br/>"
+                        f"{comparison_html}", styleN),
                     Paragraph(result, styleN),
                 ])
-        col_widths = [usable * 0.18, usable * 0.12, usable * 0.22,
-                      usable * 0.16, usable * 0.22, usable * 0.10]
+        col_widths = [usable * 0.22, usable * 0.68, usable * 0.10]
         table = LongTable(data, repeatRows=1, colWidths=col_widths)
         commands = [
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
