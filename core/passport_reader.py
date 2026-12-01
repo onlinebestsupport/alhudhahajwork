@@ -281,15 +281,13 @@ def _reconcile_mrz_name(parsed: dict, expected_name: str) -> tuple[dict, bool]:
 def _traveler_name_in_passport_order(traveler: dict) -> str:
     """Return the form name in the passport/MRZ order: surname, given names.
 
-    Traveler records intentionally use the ordinary form order
-    ``first_name`` = passport Given Name(s) and ``last_name`` = passport
-    Surname.  MRZ names use the opposite order, with the surname before the
-    ``<<`` separator.  Keeping this conversion in one named helper prevents
-    OCR cleanup from accidentally treating the form's first name as the MRZ
-    surname.
+    This application stores passport order in the Traveler form:
+    ``first_name`` is the passport Surname and ``last_name`` is the passport
+    Given Name(s). MRZ names also put the surname before the ``<<`` separator,
+    so the stored form values are already in the required order.
     """
-    surname = _clean(traveler.get("last_name"))
-    given_names = _clean(traveler.get("first_name"))
+    surname = _clean(traveler.get("first_name"))
+    given_names = _clean(traveler.get("last_name"))
     return " ".join(value for value in (surname, given_names) if value)
 
 
@@ -487,9 +485,9 @@ def read_passport(traveler: dict, path: Path, page_paths=None) -> dict:
         row["source_files"] = "\n".join(str(source) for source in sources)
         text = "\n".join(text for _, text in page_texts)
         parsed = parse_mrz(text)
-        # Compare/reconcile in passport order, not the Traveler form order.
-        # The form displays First Name = Given Name(s), Last Name = Surname;
-        # MRZ displays Surname << Given Name(s).
+        # Compare/reconcile in passport order. This application stores
+        # First Name = Surname and Last Name = Given Name(s), matching MRZ
+        # order: Surname << Given Name(s).
         expected_passport_name = _traveler_name_in_passport_order(traveler)
         parsed, name_was_normalized = _reconcile_mrz_name(
             parsed, expected_passport_name)

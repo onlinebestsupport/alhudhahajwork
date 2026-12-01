@@ -953,9 +953,11 @@ class PassportReaderTab:
         return {
             "passport_no": (data.get("passport_no"),
                             traveler.get("passport_no"), False),
-            "surname": (data.get("surname"), traveler.get("last_name"), False),
+            # Existing Traveler records store passport order in the form:
+            # First Name = Surname; Last Name = Given Name(s).
+            "surname": (data.get("surname"), traveler.get("first_name"), False),
             "given_names": (data.get("given_names"),
-                            traveler.get("first_name"), False),
+                            traveler.get("last_name"), False),
             "dob": (data.get("dob"), traveler.get("dob"), True),
             "expiry": (data.get("expiry"),
                        traveler.get("passport_expiry_date"), True),
@@ -970,6 +972,13 @@ class PassportReaderTab:
                         traveler.get("passport_address"), False),
         }
 
+    def _traveler_form_label(self, field):
+        """Return the exact Traveler form field used for name comparison."""
+        return {
+            "surname": "First Name",
+            "given_names": "Last Name",
+        }.get(field, "Traveler record")
+
     def _build_comparisons(self, row, data):
         comparisons = {}
         for field, (ocr, expected, date) in self._comparison_values(
@@ -980,6 +989,7 @@ class PassportReaderTab:
             comparisons[field] = {
                 "ocr": str(ocr or ""),
                 "traveler": str(expected or ""),
+                "traveler_label": self._traveler_form_label(field),
                 "match": bool(match),
             }
         mismatches = [field for field, value in comparisons.items()
@@ -1028,7 +1038,10 @@ class PassportReaderTab:
                                 color=fg, selectable=True, no_wrap=False),
                     ], spacing=1), col={"xs": 6, "sm": 6}),
                     ft.Container(content=ft.Column([
-                        ft.Text("Traveler record", size=9, color=fg,
+                        ft.Text(
+                                comparison.get("traveler_label",
+                                              "Traveler record"),
+                                size=9, color=fg,
                                 weight=ft.FontWeight.BOLD),
                         ft.Text(str(comparison["traveler"] or "—"), size=10,
                                 color=fg, selectable=True, no_wrap=False),
