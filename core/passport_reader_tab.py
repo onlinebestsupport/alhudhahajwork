@@ -950,6 +950,9 @@ class PassportReaderTab:
         traveler = self._comparison_traveler(row)
         if not traveler:
             return {}
+        gender = str(traveler.get("gender") or "").strip().upper()
+        gender_code = {"MALE": "M", "FEMALE": "F", "OTHER": "X"}.get(
+            gender, gender)
         return {
             "passport_no": (data.get("passport_no"),
                             traveler.get("passport_no"), False),
@@ -959,6 +962,9 @@ class PassportReaderTab:
             "given_names": (data.get("given_names"),
                             traveler.get("last_name"), False),
             "dob": (data.get("dob"), traveler.get("dob"), True),
+            "sex": (data.get("sex"), gender_code, False),
+            "date_of_issue": (data.get("date_of_issue"),
+                               traveler.get("passport_issue_date"), True),
             "expiry": (data.get("expiry"),
                        traveler.get("passport_expiry_date"), True),
             "place_of_birth": (data.get("place_of_birth"),
@@ -975,8 +981,19 @@ class PassportReaderTab:
     def _traveler_form_label(self, field):
         """Return the exact Traveler form field used for name comparison."""
         return {
+            "passport_no": "Passport Number",
             "surname": "First Name",
             "given_names": "Last Name",
+            "dob": "Date of Birth",
+            "sex": "Gender",
+            "date_of_issue": "Passport Issue Date",
+            "expiry": "Passport Expiry Date",
+            "place_of_birth": "Place of Birth",
+            "place_of_issue": "Place of Issue",
+            "father": "Father's Name",
+            "mother": "Mother's Name",
+            "spouse": "Spouse Name",
+            "address": "Passport Address",
         }.get(field, "Traveler record")
 
     def _build_comparisons(self, row, data):
@@ -1030,23 +1047,15 @@ class PassportReaderTab:
         return ft.Container(
             content=ft.Column([
                 ft.Text(label, size=10, weight=ft.FontWeight.BOLD, color=fg),
-                ft.ResponsiveRow([
-                    ft.Container(content=ft.Column([
-                        ft.Text("Passport OCR", size=9, color=fg,
-                                weight=ft.FontWeight.BOLD),
-                        ft.Text(str(comparison["ocr"] or "—"), size=10,
-                                color=fg, selectable=True, no_wrap=False),
-                    ], spacing=1), col={"xs": 6, "sm": 6}),
-                    ft.Container(content=ft.Column([
-                        ft.Text(
-                                comparison.get("traveler_label",
-                                              "Traveler record"),
-                                size=9, color=fg,
-                                weight=ft.FontWeight.BOLD),
-                        ft.Text(str(comparison["traveler"] or "—"), size=10,
-                                color=fg, selectable=True, no_wrap=False),
-                    ], spacing=1), col={"xs": 6, "sm": 6}),
-                ], spacing=4, run_spacing=4),
+                ft.Text("Passport OCR", size=9, color=fg,
+                        weight=ft.FontWeight.BOLD),
+                ft.Text(str(comparison["ocr"] or "—"), size=10,
+                        color=fg, selectable=True, no_wrap=False),
+                ft.Text(
+                    comparison.get("traveler_label", "Traveler record"),
+                    size=9, color=fg, weight=ft.FontWeight.BOLD),
+                ft.Text(str(comparison["traveler"] or "—"), size=10,
+                        color=fg, selectable=True, no_wrap=False),
             ], spacing=2),
             padding=5, bgcolor=bg, border_radius=4,
             border=ft.Border.all(1, "#ef4444" if mismatch else "#dbeafe"),
@@ -1466,7 +1475,7 @@ class PassportReaderTab:
         self._local_status_update()
 
     def _export_fields(self):
-        return ["traveler_id", "traveler_name", "passport_no", "surname",
+        fields = ["traveler_id", "traveler_name", "passport_no", "surname",
                 "given_names", "nationality", "date_of_birth", "sex",
                 "passport_expiry", "issuing_country", "pages_read",
                 "front_status", "back_status",
@@ -1475,6 +1484,34 @@ class PassportReaderTab:
                 "source_file", "source_files",
                 "front_page_ocr", "back_page_ocr",
                 "page_1_ocr", "page_2_ocr", "last_page_ocr", "page_ocr"]
+        for field in self._comparison_field_order():
+            fields.extend((f"comparison_{field}_traveler_label",
+                           f"comparison_{field}_traveler_value",
+                           f"comparison_{field}_match"))
+        return fields
+
+    def _comparison_field_order(self):
+        return ["passport_no", "surname", "given_names", "dob", "sex",
+                "date_of_issue", "expiry", "place_of_birth",
+                "place_of_issue", "father", "mother", "spouse", "address"]
+
+    def _export_row_with_comparison(self, row):
+        """Return an export row with labeled Traveler-form comparison values."""
+        result = dict(row)
+        data = self._get_all_fields(row)
+        comparisons = self._build_comparisons(row, data)
+        values = self._comparison_values(row, data)
+        for field in self._comparison_field_order():
+            comparison = comparisons.get(field, {})
+            expected = values.get(field, ("", "", False))[1]
+            result[f"comparison_{field}_traveler_label"] = \
+                self._traveler_form_label(field)
+            result[f"comparison_{field}_traveler_value"] = str(
+                expected or "")
+            result[f"comparison_{field}_match"] = (
+                "MATCH" if comparison.get("match") is True else
+                "MISMATCH" if comparison.get("match") is False else "N/A")
+        return result
 
     def export(self, kind, local=False):
         log_event("PASSPORT_READER", "EXPORT_START", db=self.db,
@@ -1494,13 +1531,14 @@ class PassportReaderTab:
         prefix = "passport_reader_local" if local else "passport_reader"
         path = out / f"{prefix}_{stamp}.{kind}"
         fields = self._export_fields()
+        export_rows = [self._export_row_with_comparison(row) for row in rows]
         try:
             if kind == "csv":
                 with path.open("w", newline="", encoding="utf-8-sig") as f:
                     writer = csv.DictWriter(f, fieldnames=fields,
                                             extrasaction="ignore")
                     writer.writeheader()
-                    writer.writerows(rows)
+                    writer.writerows(export_rows)
             elif kind == "xlsx":
                 from openpyxl import Workbook
                 from openpyxl.styles import Font, PatternFill, Alignment
@@ -1512,7 +1550,7 @@ class PassportReaderTab:
                     c.font = Font(bold=True, color="FFFFFF")
                     c.fill = PatternFill("solid", fgColor="1E3A8A")
                     c.alignment = Alignment(wrap_text=True)
-                for row in rows:
+                for row in export_rows:
                     ws.append([row.get(k, "") for k in fields])
                 ws.freeze_panes = "A2"
                 for col in ws.columns:
@@ -1549,111 +1587,74 @@ class PassportReaderTab:
 
     def _export_pdf(self, rows, path):
         from reportlab.lib import colors
-        from reportlab.lib.pagesizes import A3, landscape
+        from reportlab.lib.pagesizes import A4, landscape
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
         from reportlab.lib.units import mm
-        from reportlab.platypus import (
-            SimpleDocTemplate, LongTable, TableStyle, Paragraph, Spacer,
-            PageBreak,
-        )
+        from reportlab.platypus import SimpleDocTemplate, LongTable, TableStyle, Paragraph, Spacer
         styles = getSampleStyleSheet()
-        
-        styleN = ParagraphStyle(name='Normal', fontSize=6, leading=7, wordWrap='CJK')
-        styleH = ParagraphStyle(name='Heading', fontSize=6, leading=7, fontName='Helvetica-Bold', wordWrap='CJK')
-        
-        doc = SimpleDocTemplate(str(path), pagesize=landscape(A3),
+
+        styleN = ParagraphStyle(name="ComparisonNormal", fontSize=8,
+                                leading=10, wordWrap="CJK")
+        styleH = ParagraphStyle(name="ComparisonHeading", fontSize=8,
+                                leading=10, fontName="Helvetica-Bold",
+                                textColor=colors.white, wordWrap="CJK")
+        styleTitle = ParagraphStyle(name="ComparisonTitle", parent=styles["Title"],
+                                    fontSize=16, leading=19)
+        doc = SimpleDocTemplate(str(path), pagesize=landscape(A4),
                                 leftMargin=8 * mm, rightMargin=8 * mm,
                                 topMargin=8 * mm, bottomMargin=8 * mm)
-        page_w, _ = landscape(A3)
+        page_w, _ = landscape(A4)
         usable = page_w - 16 * mm
-        
-        col_defs = [
-            ("Traveler", "traveler"),
-            ("Type", "type"),
-            ("Code", "code"),
-            ("Natl", "nationality"),
-            ("Passport No", "passport_no"),
-            ("Surname", "surname"),
-            ("Given Name(s)", "given_names"),
-            ("DOB", "dob"),
-            ("Sex", "sex"),
-            ("Place of Birth", "place_of_birth"),
-            ("Place of Issue", "place_of_issue"),
-            ("Date of Issue", "date_of_issue"),
-            ("Expiry", "expiry"),
-            ("MRZ", "mrz"),
-            ("Barcode", "barcode"),
-            ("Father", "father"),
-            ("Mother", "mother"),
-            ("Spouse", "spouse"),
-            ("Address", "address"),
-            ("Old Passport", "old_passport"),
-            ("File No", "file_no"),
-            ("Status", "status")
-        ]
-                  
-        weights = [10, 2, 3, 3, 5, 6, 6, 4, 2, 8, 5, 5, 5, 12, 5, 6, 6, 6, 10, 6, 5, 3]
-        total_weight = sum(weights)
-        col_widths = [(w / total_weight) * usable for w in weights]
-
-        data = []
+        fields = self._comparison_field_order()
+        data = [[Paragraph("Traveler", styleH),
+                 Paragraph("Passport field", styleH),
+                 Paragraph("Passport OCR", styleH),
+                 Paragraph("Traveler form field", styleH),
+                 Paragraph("Traveler record", styleH),
+                 Paragraph("Result", styleH)]]
+        mismatch_rows = []
         for r in rows:
             d = self._get_all_fields(r)
-            row_data = []
-            for label, key in col_defs:
-                val = str(d.get(key, "") or "")
-                val = val.encode('ascii', 'ignore').decode('ascii')
-                
-                escaped_val = xml_escape(val).replace("\n", "<br/>")
-                row_data.append(Paragraph(escaped_val, styleN))
-            data.append(row_data)
-
-        header_row = [Paragraph(f"<b>{lbl}</b>", styleH) for lbl, _ in col_defs]
-            
-        table = LongTable([header_row] + data, repeatRows=1, colWidths=col_widths)
-        table.setStyle(TableStyle([
+            comparisons = self._build_comparisons(r, d)
+            values = self._comparison_values(r, d)
+            traveler_title = str(d.get("traveler") or r.get("traveler_id") or "Unknown")
+            for field in fields:
+                ocr_value = str(d.get(field, "") or "")
+                traveler_value = str(values.get(field, ("", "", False))[1] or "")
+                comparison = comparisons.get(field)
+                result = ("MATCH" if comparison and comparison["match"]
+                          else "MISMATCH" if comparison else "NOT COMPARED")
+                row_index = len(data)
+                if result == "MISMATCH":
+                    mismatch_rows.append(row_index)
+                data.append([
+                    Paragraph(xml_escape(traveler_title), styleN),
+                    Paragraph(xml_escape(field.replace("_", " ").title()), styleN),
+                    Paragraph(xml_escape(ocr_value).replace("\n", "<br/>"), styleN),
+                    Paragraph(xml_escape(self._traveler_form_label(field)), styleN),
+                    Paragraph(xml_escape(traveler_value).replace("\n", "<br/>"), styleN),
+                    Paragraph(result, styleN),
+                ])
+        col_widths = [usable * 0.18, usable * 0.12, usable * 0.22,
+                      usable * 0.16, usable * 0.22, usable * 0.10]
+        table = LongTable(data, repeatRows=1, colWidths=col_widths)
+        commands = [
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-            ("GRID", (0, 0), (-1, -1), 0.25, colors.grey),
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.grey),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1),
-             [colors.white, colors.HexColor("#f8fafc")]),
-        ]))
-        
-        story = [
-            Paragraph("Passport Reader — Field Extraction Summary", styles["Title"]),
-            Paragraph(
-                "English OCR only. 'OK' means MRZ check digits and nationality passed, "
-                "not that names are correct. Full OCR text is available on the detail "
-                "pages below. Verify every value against the original passport scan.",
-                styles["BodyText"]),
-            Spacer(1, 4),
-            table,
         ]
-
-        for r in rows:
-            front_raw = (r.get("front_page_ocr")
-                         or r.get("page_1_ocr") or "").strip()
-            back_raw = (r.get("back_page_ocr")
-                        or r.get("page_2_ocr")
-                        or r.get("last_page_ocr") or "").strip()
-            front = strip_mrz_text(front_raw)
-            back = strip_mrz_text(back_raw)
-            if not front and not back:
-                continue
-            story.append(PageBreak())
-            title = xml_escape(
-                str(r.get("traveler_name") or r.get("traveler_id")
-                    or "Unknown traveler")).encode('ascii', 'ignore').decode('ascii')
-            story.append(Paragraph(f"{title} — Full Text", styles["Heading2"]))
-            if front:
-                story.append(Paragraph("Page 1 OCR (Front)", styles["Heading3"]))
-                story.append(Paragraph(
-                    xml_escape(front).encode('ascii', 'ignore').decode('ascii').replace("\n", "<br/>"), styles["BodyText"]))
-                story.append(Spacer(1, 8))
-            if back:
-                story.append(Paragraph("Page 2 OCR (Back)", styles["Heading3"]))
-                story.append(Paragraph(
-                    xml_escape(back).encode('ascii', 'ignore').decode('ascii').replace("\n", "<br/>"), styles["BodyText"]))
-
+        for row_index in mismatch_rows:
+            commands.extend([
+                ("BACKGROUND", (0, row_index), (-1, row_index), colors.HexColor("#b91c1c")),
+                ("TEXTCOLOR", (0, row_index), (-1, row_index), colors.white),
+            ])
+        table.setStyle(TableStyle(commands))
+        story = [
+            Paragraph("Passport Reader — OCR and Traveler Record Comparison", styleTitle),
+            Paragraph("Passport OCR is followed by the corresponding Traveler-form record. "
+                      "Red rows identify mismatches. Raw page OCR text is intentionally excluded.",
+                      styles["BodyText"]),
+            Spacer(1, 5), table,
+        ]
         doc.build(story)
