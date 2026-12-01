@@ -57,6 +57,11 @@ from datetime import datetime
 import pandas as pd
 
 from core.helpers import get_app_base_path, send_file_to_user
+try:
+    from core.runtime_logging import log_event, log_exception
+except ImportError:
+    log_event = None
+    log_exception = None
 
 
 # =================================================================================
@@ -180,6 +185,44 @@ def _validate_mobile(mobile: str) -> str:
 def traceback_print():
     import traceback
     traceback.print_exc()
+
+
+def _document_roots(db):
+    """Return primary durable and legacy document roots, in that order."""
+    configured = getattr(db, "data_dir", None)
+    primary = Path(str(configured)) if configured else (
+        Path(get_app_base_path()) / "data")
+    legacy = Path(get_app_base_path()) / "documents"
+    roots = [primary / "documents", legacy]
+    unique = []
+    for root in roots:
+        root = root.resolve()
+        if root not in unique:
+            unique.append(root)
+    return unique
+
+
+def _resolve_document_path(db, rel):
+    """Resolve a logical `documents/...` path against both storage roots."""
+    rel = str(rel or "").strip()
+    if not rel:
+        return None
+    candidate = Path(rel)
+    if candidate.is_absolute() and candidate.is_file():
+        return candidate
+    rel_parts = list(candidate.parts)
+    if rel_parts and rel_parts[0].lower() == "documents":
+        rel_parts = rel_parts[1:]
+    for root in _document_roots(db):
+        path = root.joinpath(*rel_parts)
+        if path.is_file():
+            return path
+    return None
+
+
+def _logical_document_path(root, path):
+    """Store one portable logical path regardless of physical root."""
+    return (Path("documents") / path.relative_to(root)).as_posix()
 
 
 # =================================================================================
@@ -447,21 +490,21 @@ class TravelersTab:
         return str(value)
 
     def _get_photo_path(self, traveler):
-        base = get_app_base_path()
         photo = traveler.get('photo', '')
         if photo:
-            abs_path = os.path.join(base, photo)
-            if os.path.exists(abs_path):
-                return abs_path
+            resolved = _resolve_document_path(self.db, photo)
+            if resolved:
+                return str(resolved)
         traveler_id = traveler.get('id')
         if traveler_id:
             folder = traveler_id.replace('/', '_').replace('\\', '_')
-            docs = os.path.join(base, "documents", folder, "photos")
-            if os.path.exists(docs):
-                for f in os.listdir(docs):
-                    if f.lower().endswith(('.jpg', '.jpeg', '.png',
-                                           '.bmp', '.gif')):
-                        return os.path.join(docs, f)
+            for root in _document_roots(self.db):
+                docs = root / folder / "photos"
+                if docs.is_dir():
+                    for f in sorted(docs.iterdir()):
+                        if f.is_file() and f.suffix.lower() in (
+                                '.jpg', '.jpeg', '.png', '.bmp', '.gif'):
+                            return str(f)
         return None
 
     # =============================================================================
@@ -524,6 +567,8 @@ class TravelersTab:
         except Exception as ex:
             print(f"Travelers refresh error: {ex}")
             traceback_print()
+            if log_exception is not None:
+                log_exception("TRAVELERS", "REFRESH_FAILED", ex, db=self.db)
 
     # =============================================================================
     # [8.5] display_travelers
@@ -552,7 +597,9 @@ class TravelersTab:
             icons = ['📄', '🆔', '💳', '💉', '📸']
             doc_controls = []
             for k, ic in zip(doc_keys, icons):
-                has = bool(t.get(k))
+                has = bool(_resolve_document_path(self.db, t.get(k, "")))
+                if not has and k == "photo":
+                    has = bool(self._get_photo_path(t))
                 doc_controls.append(
                     ft.Container(
                         content=ft.Text(ic, size=12,
@@ -734,13 +781,12 @@ class TravelersTab:
         vaccinated = len([t for t in self.travelers
                           if t.get('vaccine_status') == 'Fully Vaccinated'])
         docs_complete = 0
-        base = get_app_base_path()
         for t in self.travelers:
             ok = True
             for k in ['passport_scan', 'aadhaar_scan', 'pan_scan',
                       'vaccine_scan', 'photo']:
                 rp = t.get(k, '')
-                if rp and os.path.exists(os.path.join(base, rp)):
+                if rp and _resolve_document_path(self.db, rp):
                     continue
                 ok = False
                 break
@@ -760,6 +806,8 @@ class TravelersTab:
             print("[TRAVELERS] dialog already open — ignoring click")
             return
         print("[TRAVELERS] Add Traveler clicked")
+        if log_event is not None:
+            log_event("TRAVELERS", "CRUD_ADD_OPEN", db=self.db)
         try:
             self._traveler_dialog = TravelerDialog(
                 self.page, self.db, self.current_user,
@@ -780,6 +828,9 @@ class TravelersTab:
         if self._traveler_dialog is not None:
             print("[TRAVELERS] dialog already open — ignoring edit click")
             return
+        if log_event is not None:
+            log_event("TRAVELERS", "CRUD_EDIT_OPEN", db=self.db,
+                      traveler_id=str(traveler.get("id") or ""))
         try:
             self._traveler_dialog = TravelerDialog(
                 self.page, self.db, self.current_user,
@@ -804,6 +855,9 @@ class TravelersTab:
     # [8.10] View / Delete / Open doc
     # =============================================================================
     def view_traveler(self, traveler):
+        if log_event is not None:
+            log_event("TRAVELERS", "CRUD_VIEW_OPEN", db=self.db,
+                      traveler_id=str(traveler.get("id") or ""))
         dlg = TravelerViewDialog(self.page, traveler, self.db)
         dlg.show()
 
@@ -833,12 +887,19 @@ class TravelersTab:
                     self.page.pop_dialog()
 
                 self.refresh()
+                if log_event is not None:
+                    log_event("TRAVELERS", "CRUD_DELETE_COMPLETE", db=self.db,
+                              traveler_id=str(traveler.get("id") or ""))
                 self._snack(
                     f"✅ Deleted {traveler.get('first_name','')} "
                     f"{traveler.get('last_name','')}")
             except Exception as ex:
                 print(f"[TRAVELERS] delete failed: {ex}")
                 traceback_print()
+                if log_exception is not None:
+                    log_exception("TRAVELERS", "CRUD_DELETE_FAILED", ex,
+                                  db=self.db,
+                                  traveler_id=str(traveler.get("id") or ""))
                 self._snack(f"❌ Error: {ex}")
 
         confirm_dialog = ft.AlertDialog(
@@ -860,15 +921,27 @@ class TravelersTab:
     def open_document(self, traveler, key):
         rel = traveler.get(key, '')
         if not rel:
+            if log_event is not None:
+                log_event("TRAVELERS", "DOCUMENT_OPEN_SKIPPED", db=self.db,
+                          traveler_id=str(traveler.get("id") or ""),
+                          document=key, reason="reference_missing")
             self._snack(f"⚠️ No document for {key.replace('_', ' ')}")
             return
-        base = get_app_base_path()
-        abs_path = os.path.join(base, rel)
-        if not os.path.exists(abs_path):
+        abs_path = _resolve_document_path(self.db, rel)
+        if not abs_path:
+            if log_event is not None:
+                log_event("TRAVELERS", "DOCUMENT_OPEN_FAILED", level="ERROR",
+                          db=self.db,
+                          traveler_id=str(traveler.get("id") or ""),
+                          document=key, reason="file_not_found")
             self._snack(f"⚠️ File not found: {rel}")
             return
         try:
-            url = send_file_to_user(self.page, abs_path,
+            if log_event is not None:
+                log_event("TRAVELERS", "DOCUMENT_OPEN_START", db=self.db,
+                          traveler_id=str(traveler.get("id") or ""),
+                          document=key, extension=abs_path.suffix.lower())
+            url = send_file_to_user(self.page, str(abs_path),
                                     key.replace('_', ' ').title())
             if url:
                 try:
@@ -876,10 +949,24 @@ class TravelersTab:
                 except Exception as ex:
                     print(f"[TRAVELERS] launch_url failed: {ex}")
                 self._snack(f"📎 Opened: {os.path.basename(abs_path)}")
+                if log_event is not None:
+                    log_event("TRAVELERS", "DOCUMENT_OPEN_QUEUED", db=self.db,
+                              traveler_id=str(traveler.get("id") or ""),
+                              document=key)
             else:
+                if log_event is not None:
+                    log_event("TRAVELERS", "DOCUMENT_OPEN_FAILED", level="ERROR",
+                              db=self.db,
+                              traveler_id=str(traveler.get("id") or ""),
+                              document=key, reason="serve_failed")
                 self._snack("⚠️ Could not serve file")
         except Exception as ex:
             print(f"[TRAVELERS] open_document error: {ex}")
+            if log_exception is not None:
+                log_exception("TRAVELERS", "DOCUMENT_OPEN_FAILED", ex,
+                              db=self.db,
+                              traveler_id=str(traveler.get("id") or ""),
+                              document=key)
             self._snack(f"⚠️ Could not open: {ex}")
 
     # =============================================================================
@@ -1482,35 +1569,33 @@ class TravelerDialog:
         else:
             folder_name = f"new_traveler_{self._new_folder_uuid}"
             
-        base = get_app_base_path()
-        base_dir = Path(base) / "documents" / folder_name
-        
-        if not base_dir.exists():
-            lbl.value = "No file"
-            lbl.color = "#95a5a6"
-            if key in self.doc_paths:
-                del self.doc_paths[key]
-            return
-            
-        # Determine search keyword
+        roots = _document_roots(self.db)
         keyword = key.split('_')[0]
         if key == 'pan_scan':
             keyword = 'pan'
-            
         files = []
-        for f in base_dir.rglob("*"):
-            if f.is_file():
-                # Match if keyword is in the folder name or the filename
-                if keyword in f.parent.name.lower() or keyword in f.name.lower():
+        file_roots = {}
+        for root in roots:
+            base_dir = root / folder_name
+            if not base_dir.is_dir():
+                continue
+            for f in base_dir.rglob("*"):
+                if (f.is_file() and
+                        (keyword in f.parent.name.lower()
+                         or keyword in f.name.lower())):
                     files.append(f)
-                    
+                    file_roots[f] = root
         if not files:
             lbl.value = "No file"
             lbl.color = "#95a5a6"
-            if key in self.doc_paths:
-                del self.doc_paths[key]
+            self.doc_paths.pop(key, None)
+            if log_event is not None:
+                log_event("TRAVELERS", "DOCUMENT_SYNC_MISSING", db=self.db,
+                          traveler_id=str(self.traveler.get("id") or "")
+                          if self.traveler else "",
+                          document=key, folder=folder_name)
             return
-            
+
         total_size = sum(f.stat().st_size for f in files)
         if total_size > 1024 * 1024:
             size_str = f"{total_size / 1024 / 1024:.2f} MB"
@@ -1519,15 +1604,20 @@ class TravelerDialog:
             
         if len(files) == 1:
             lbl.value = f"✅ 1 file ({size_str})"
-            rel = os.path.relpath(str(files[0]), base)
-            self.doc_paths[key] = rel.replace(os.sep, "/")
+            self.doc_paths[key] = _logical_document_path(
+                file_roots[files[0]], files[0])
         else:
             lbl.value = f"✅ {len(files)} files ({size_str})"
             latest = max(files, key=lambda f: f.stat().st_mtime)
-            rel = os.path.relpath(str(latest), base)
-            self.doc_paths[key] = rel.replace(os.sep, "/")
+            self.doc_paths[key] = _logical_document_path(
+                file_roots[latest], latest)
             
         lbl.color = "#27ae60"
+        if log_event is not None:
+            log_event("TRAVELERS", "DOCUMENT_SYNC_COMPLETE", db=self.db,
+                      traveler_id=str(self.traveler.get("id") or "")
+                      if self.traveler else "",
+                      document=key, file_count=len(files))
 
     # -----------------------------------------------------------------------------
     # [9.1.2c] _delete_document
@@ -1544,30 +1634,38 @@ class TravelerDialog:
             else:
                 folder_name = f"new_traveler_{self._new_folder_uuid}"
                 
-            base = get_app_base_path()
-            base_dir = Path(base) / "documents" / folder_name
+            base_dirs = [root / folder_name
+                         for root in _document_roots(self.db)]
             
             keyword = key.split('_')[0]
             if key == 'pan_scan':
                 keyword = 'pan'
                 
             try:
-                if base_dir.exists():
-                    deleted_count = 0
+                deleted_count = 0
+                for base_dir in base_dirs:
+                    if not base_dir.is_dir():
+                        continue
                     for f in base_dir.rglob("*"):
-                        if f.is_file() and (keyword in f.parent.name.lower() or keyword in f.name.lower()):
+                        if (f.is_file() and
+                                (keyword in f.parent.name.lower()
+                                 or keyword in f.name.lower())):
                             f.unlink()
                             deleted_count += 1
-                    
-                    # Cleanup empty directories
-                    for d in base_dir.rglob("*"):
+                    for d in sorted(base_dir.rglob("*"), reverse=True):
                         if d.is_dir() and not any(d.iterdir()):
                             d.rmdir()
                             
                     print(f"[TRAVELER-DIALOG] Deleted {deleted_count} files for {key}")
                     
                 self._refresh_doc_status(key)
-                self.page.update()
+                if log_event is not None:
+                    log_event("TRAVELERS", "DOCUMENT_DELETE_COMPLETE",
+                              db=self.db,
+                              traveler_id=str(self.traveler.get("id") or "")
+                              if self.traveler else "",
+                              document=key, deleted_count=deleted_count)
+                self._safe_page_update()
                 self._snack(f"🗑️ Deleted {key.replace('_', ' ').title()}")
             except Exception as ex:
                 print(f"[TRAVELER-DIALOG] Delete failed: {ex}")
@@ -1730,7 +1828,6 @@ class TravelerDialog:
                     f"must be one of: {', '.join(sorted(allowed))}")
                 return
 
-            base = get_app_base_path()
             if self.is_edit and self.traveler:
                 folder_name = (str(self.traveler['id'])
                                .replace('/', '_').replace('\\', '_'))
@@ -1745,7 +1842,7 @@ class TravelerDialog:
                 'photo': 'photos',
             }
             sub = subfolder_map.get(self._current_doc_key, 'other')
-            dest_dir = Path(base) / "documents" / folder_name / sub
+            dest_dir = _document_roots(self.db)[0] / folder_name / sub
             dest_dir.mkdir(parents=True, exist_ok=True)
 
             fname = (f"{self._current_doc_key}_"
@@ -1753,6 +1850,13 @@ class TravelerDialog:
             dest = dest_dir / fname
             with open(dest, "wb") as fh:
                 fh.write(data)
+
+            if log_event is not None:
+                log_event("TRAVELERS", "DOCUMENT_PICKER_SAVED", db=self.db,
+                          traveler_id=str(self.traveler.get("id") or "")
+                          if self.traveler else "",
+                          document=self._current_doc_key, extension=ext,
+                          size_bytes=len(data))
 
             self._refresh_doc_status(self._current_doc_key)
             self.page.update()
@@ -1844,8 +1948,9 @@ class TravelerDialog:
 
             if self.is_edit and self.traveler:
                 try:
-                    base = get_app_base_path()
-                    csv_path = Path(base) / "data" / "travelers.csv"
+                    data_dir = (getattr(self.db, "data_dir", None)
+                                or Path(get_app_base_path()) / "data")
+                    csv_path = Path(str(data_dir)) / "travelers.csv"
                     if csv_path.exists():
                         _df = pd.read_csv(csv_path, dtype=str).fillna("")
                         _row = _df[_df['id'] == self.traveler['id']]
@@ -1860,6 +1965,9 @@ class TravelerDialog:
                                     data[key] = _sv
                 except Exception as _e:
                     print(f"[TRAVELER-DIALOG] merge docs failed: {_e}")
+                    if log_exception is not None:
+                        log_exception("TRAVELERS", "DOCUMENT_REFERENCE_MERGE_FAILED",
+                                      _e, db=self.db)
 
             if 'status' not in data or not data.get('status'):
                 data['status'] = 'Active'
@@ -1886,10 +1994,10 @@ class TravelerDialog:
                 action = "add_traveler"
                 msg = "Traveler added"
 
-                base = get_app_base_path()
-                src = (Path(base) / "documents"
+                documents_root = _document_roots(self.db)[0]
+                src = (documents_root
                        / f"new_traveler_{self._new_folder_uuid}")
-                dst = Path(base) / "documents" / (
+                dst = documents_root / (
                     str(tid).replace('/', '_').replace('\\', '_'))
                 if src.exists() and not dst.exists():
                     shutil.move(str(src), str(dst))
@@ -1908,6 +2016,10 @@ class TravelerDialog:
                         print(f"[TRAVELER-DIALOG] document-reference "
                               f"update failed: {doc_ex}")
                         traceback_print()
+                        if log_exception is not None:
+                            log_exception("TRAVELERS",
+                                          "DOCUMENT_REFERENCE_SAVE_FAILED",
+                                          doc_ex, db=self.db, traveler_id=tid)
                         self._snack("⚠️ Traveler saved, but document "
                                     "references could not be saved")
 
@@ -1927,6 +2039,10 @@ class TravelerDialog:
                 except Exception as cb_ex:
                     print(f"[TRAVELER-DIALOG] save callback failed: "
                           f"{cb_ex}")
+            if log_event is not None:
+                log_event("TRAVELERS", "TRAVELER_SAVE_COMPLETE", db=self.db,
+                          action=action, traveler_id=str(tid),
+                          document_keys=sorted(self.doc_paths.keys()))
         except Exception as ex:
             traceback_print()
             if tid is not None and not self.is_edit:
@@ -2143,9 +2259,10 @@ class TravelerViewDialog:
         for key, label in doc_fields:
             rel = t.get(key, '')
             if rel:
-                base = get_app_base_path()
-                abs_path = os.path.join(base, rel)
-                exists = os.path.exists(abs_path)
+                resolved = (_resolve_document_path(self.db, rel)
+                            if self.db else None)
+                abs_path = str(resolved) if resolved else ""
+                exists = bool(resolved)
                 if exists:
                     link = ft.Container(
                         content=ft.Text(
