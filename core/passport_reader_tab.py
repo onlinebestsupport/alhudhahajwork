@@ -688,6 +688,85 @@ class PassportReaderTab:
                        value, flags=re.IGNORECASE)
         return value.strip()
 
+    def _select_back_ocr_segment(self, text):
+        """Select one back-page OCR segment before extracting labeled fields.
+
+        OCR can retain a sparse pass and a second ``[PAGE OCR BLOCK]`` pass in
+        the same page. Reading both passes together causes repeated names and
+        address lines to be assigned to the wrong field. Prefer the segment
+        with the strongest label/address evidence and keep only that segment
+        for user-facing passport values. The discarded OCR remains in the
+        original runtime diagnostics.
+        """
+        raw = str(text or "")
+        segments = re.split(r"\[PAGE\s+OCR\s+BLOCK\]", raw,
+                            flags=re.IGNORECASE)
+        if len(segments) == 1:
+            return re.sub(r"\[PAGE\s+OCR\s+SPARSE\]", "", raw,
+                          flags=re.IGNORECASE).strip()
+        label_patterns = (
+            r"father", r"mother", r"spouse", r"address", r"old\s+passport",
+            r"file\s+no", r"pin\s*[:.]?",
+        )
+        scored = []
+        for index, segment in enumerate(segments):
+            upper = segment.upper()
+            label_hits = sum(len(re.findall(pattern, upper, re.IGNORECASE))
+                             for pattern in label_patterns)
+            country_hits = len(re.findall(r"\bINDIA\b", upper))
+            # Prefer the first segment when evidence ties; later duplicate
+            # blocks are normally noisier OCR repeats.
+            score = label_hits * 10 + min(country_hits, 1) - index * 0.01
+            scored.append((score, index, segment))
+        selected = max(scored, key=lambda item: item[0])[2]
+        selected = re.sub(r"\[PAGE\s+OCR\s+(?:SPARSE|BLOCK)\]", "",
+                          selected, flags=re.IGNORECASE)
+        log_event("PASSPORT_READER", "BACK_OCR_SEGMENT_SELECTED",
+                  db=self.db, segment_count=len(segments),
+                  selected_index=max(scored, key=lambda item: item[0])[1],
+                  selected_score=max(scored, key=lambda item: item[0])[0])
+        return selected.strip()
+
+    def _extract_back_address(self, text):
+        """Extract only the labeled address through the first country ending."""
+        lines = [re.sub(r"\s+", " ", str(line or "")).strip()
+                 for line in str(text or "").splitlines()]
+        lines = [line for line in lines if line]
+        start = None
+        for index, line in enumerate(lines):
+            if re.search(r"\baddress\b", line, re.IGNORECASE):
+                start = index
+                break
+        if start is None:
+            return ""
+        remainder = re.sub(r"^.*?\baddress\b\s*[:;,-]*\s*", "",
+                           lines[start], flags=re.IGNORECASE).strip()
+        address_lines = ([remainder] if remainder else [])
+        for line in lines[start + 1:]:
+            if re.search(r"old\s+passport|file\s+no|file\s+number",
+                         line, re.IGNORECASE):
+                break
+            if re.search(r"\[PAGE\s+OCR|emigration\s+check",
+                         line, re.IGNORECASE):
+                break
+            address_lines.append(line)
+            if re.search(r"\bINDIA\b", line, re.IGNORECASE):
+                break
+        raw_address = ", ".join(address_lines)
+        india_match = re.search(r"\bINDIA\b", raw_address, re.IGNORECASE)
+        had_country_suffix = bool(india_match)
+        if india_match:
+            raw_address = raw_address[:india_match.end()]
+        address = self._clean_ocr_noise(raw_address)
+        # _clean_ocr_noise removes short trailing OCR tokens; INDIA is a
+        # legitimate five-letter country token and must be restored after
+        # generic noise cleanup when it was present in the bounded source.
+        if had_country_suffix and not re.search(r"\bINDIA\s*$", address,
+                                                re.IGNORECASE):
+            address = address.rstrip(" ,.-") + ", INDIA"
+        address = re.sub(r"\s*,\s*", ", ", address)
+        return address.strip(" ,.-")
+
     def _append_review_reason(self, row, note):
         """Add a diagnostic once; repeated rendering must not mutate the row."""
         note = re.sub(r"\s+", " ", str(note or "")).strip()
@@ -737,9 +816,20 @@ class PassportReaderTab:
         """Extract every single field. Prioritizes MRZ for accuracy."""
         front = strip_mrz_text(row.get("front_page_ocr") or row.get("page_1_ocr") or "")
         back = strip_mrz_text(row.get("back_page_ocr") or row.get("page_2_ocr") or "")
+        back = self._select_back_ocr_segment(back)
+        source_files = [str(value).strip() for value in
+                        str(row.get("source_files") or row.get("source_file") or "").splitlines()
+                        if str(value).strip()]
+        folder = ""
+        if source_files:
+            try:
+                folder = str(Path(source_files[0]).parent)
+            except Exception:
+                folder = ""
         
         data = {
             "traveler": row.get("traveler_name") or row.get("traveler_id"),
+            "traveler_folder": folder,
             "type": row.get("document_code") or "P", 
             "code": row.get("issuing_country") or "IND",
             "nationality": "INDIAN" if str(row.get("nationality", "")) == "IND" else (row.get("nationality") or "INDIAN"),
@@ -845,21 +935,20 @@ class PassportReaderTab:
             inferred = self._unlabeled_back_name_candidates(
                 back, holder_identity)
             existing_family = [data["father"], data["mother"], data["spouse"]]
-            if (len(inferred) >= 3 and any(existing_family)
-                    and all(not value or value.upper() in inferred
-                            for value in existing_family)):
-                # OCR can recognize a later label but miss the first one,
-                # shifting Mother/Spouse left. Three reliable ordered names
-                # provide enough evidence to restore the Indian passport
-                # order; still require manual review because labels were lost.
-                data["father"], data["mother"], data["spouse"] = inferred[:3]
+            if len(inferred) >= 3 and any(existing_family):
+                # Never overwrite a value obtained beside an explicit label
+                # with an unlabeled candidate. Repeated OCR blocks can shift
+                # those candidates and were the source of Father/Mother/
+                # Spouse values appearing in the wrong fields.
                 row["review_required"] = True
                 data["status"] = "REVIEW"
-                note = "Family fields reconciled from three ordered OCR candidates; verify labels"
+                note = "Unlabeled family OCR candidates ignored because labeled values exist"
                 self._append_review_reason(row, note)
-                log_event("PASSPORT_READER", "BACK_FIELD_ORDER_RECONCILED",
+                log_event("PASSPORT_READER", "BACK_UNLABELED_NAMES_IGNORED",
                           db=self.db, candidate_count=len(inferred),
-                          assigned_fields=["father", "mother", "spouse"],
+                          existing_fields=[key for key, value in
+                                           zip(("father", "mother", "spouse"),
+                                               existing_family) if value],
                           review_required=True)
             if not any((data["father"], data["mother"], data["spouse"])):
                 row["review_required"] = True
@@ -894,29 +983,9 @@ class PassportReaderTab:
                       mother_found=bool(data["mother"]),
                       spouse_found=bool(data["spouse"]))
 
-            lines = [l.strip() for l in back.splitlines() if l.strip()]
-            addr_lines = []
-            capturing = False
-            for line in lines:
-                if any(x in line.upper() for x in ["PIN:", "STREET", "NAGAR", "ROAD", "OLD NO", "NEW NO"]):
-                    capturing = True
-                if "Old Passport" in line or "File No" in line:
-                    capturing = False
-                    break
-                if capturing:
-                    addr_lines.append(line)
-            
-            if addr_lines:
-                address = self._clean_ocr_noise(", ".join(addr_lines))
-                # Indian passport addresses commonly terminate at the country
-                # name. Phone OCR frequently appends fragments from the next
-                # line (for example `5, =, =, ...`) after INDIA. Keep the
-                # complete address through the final INDIA and discard only
-                # that unlabelled trailing OCR spill.
-                india_end = address.upper().rfind("INDIA")
-                if india_end >= 0:
-                    address = address[:india_end + len("INDIA")]
-                data["address"] = address.strip(" ,.-")
+            address = self._extract_back_address(back)
+            if address:
+                data["address"] = address
 
             m = re.search(r"([A-Z]\d{7})\s+(\d{2}/\d{2}/\d{4})\s+([A-Z]+)", back)
             if m: data["old_passport"] = f"{m.group(1)} {m.group(2)} {m.group(3)}"
@@ -1093,6 +1162,7 @@ class PassportReaderTab:
         
         values = [
             ("traveler", "Traveler", data["traveler"]),
+            ("traveler_folder", "Traveler folder", data["traveler_folder"]),
             ("type", "Type", data["type"]),
             ("code", "Code", data["code"]),
             ("nationality", "Nationality", data["nationality"]),
@@ -1137,7 +1207,7 @@ class PassportReaderTab:
 
     def _render_rows(self, rows, table):
         table.controls.clear()
-        headers = ["Traveler", "Type", "Code", "Natl", "Passport No", "Surname", 
+        headers = ["Traveler", "Traveler folder", "Type", "Code", "Natl", "Passport No", "Surname",
                    "Given Name(s)", "DOB", "Sex", "Place of Birth", "Place of Issue", 
                    "Date of Issue", "Expiry", "MRZ", "Barcode", "Father", "Mother", 
                    "Spouse", "Address", "Old Passport", "File No", "Status"]
@@ -1160,7 +1230,9 @@ class PassportReaderTab:
                 str(r.get("status", data["status"])),
                 str(r.get("status", data["status"])))
             values = [
-                ("traveler", data["traveler"]), ("type", data["type"]),
+                ("traveler", data["traveler"]),
+                ("traveler_folder", data["traveler_folder"]),
+                ("type", data["type"]),
                 ("code", data["code"]), ("nationality", data["nationality"]),
                 ("passport_no", data["passport_no"]),
                 ("surname", data["surname"]),
@@ -1482,7 +1554,8 @@ class PassportReaderTab:
         self._local_status_update()
 
     def _export_fields(self):
-        fields = ["traveler_id", "traveler_name", "passport_no", "surname",
+        fields = ["traveler_id", "traveler_name", "traveler_folder",
+                  "passport_no", "surname",
                 "given_names", "nationality", "date_of_birth", "sex",
                 "passport_expiry", "issuing_country", "pages_read",
                 "front_status", "back_status",
@@ -1506,6 +1579,7 @@ class PassportReaderTab:
         """Return an export row with labeled Traveler-form comparison values."""
         result = dict(row)
         data = self._get_all_fields(row)
+        result["traveler_folder"] = data.get("traveler_folder", "")
         comparisons = self._build_comparisons(row, data)
         values = self._comparison_values(row, data)
         for field in self._comparison_field_order():
