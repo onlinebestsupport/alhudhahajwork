@@ -20,7 +20,7 @@ from pathlib import Path
 
 
 # [1.1] Build fingerprint — lets Railway logs prove which source is running
-APP_BUILD_ID = "2026-12-02-passport-ocr-boundary-v22"
+APP_BUILD_ID = "2026-12-02-passport-comparison-exports-v23"
 
 
 # [1.2] _safe — convert diagnostic values without exposing secrets

@@ -647,16 +647,18 @@ class PassportReaderTab:
             remainder = re.sub(r"^legal\s+guardian\s*[:\-/]*\s*", "",
                                remainder, flags=re.IGNORECASE)
             if remainder and not re.search(
-                    r"\b(?:name|address|pin|old|file|mother|father|spouse|"
-                    r"legal\s+guardian|guardian)\b", remainder, re.IGNORECASE):
+                    r"\b(?:name\s+of|address|pin|old\s+passport|file\s+no|"
+                    r"legal\s+guardian|emigration\s+check)\b",
+                    remainder, re.IGNORECASE):
                 value = remainder
             else:
                 value = ""
                 for candidate in lines[index + 1:index + 4]:
                     if re.search(
-                            r"\b(?:name\s+of|address|pin|old\s+passport|"
-                            r"file\s+no|mother|father|spouse|legal\s+guardian|"
-                            r"emigration|check\s+required)\b", candidate,
+                            r"\b(?:name\s+of\s+(?:father|mother|spouse)|"
+                            r"address|pin|old\s+passport|file\s+no|"
+                            r"legal\s+guardian|emigration\s+check|"
+                            r"check\s+required)\b", candidate,
                             re.IGNORECASE):
                         break
                     candidate = re.sub(r"[^A-Za-z .'-]", " ", candidate)
@@ -987,11 +989,61 @@ class PassportReaderTab:
             if address:
                 data["address"] = address
 
-            m = re.search(r"([A-Z]\d{7})\s+(\d{2}/\d{2}/\d{4})\s+([A-Z]+)", back)
-            if m: data["old_passport"] = f"{m.group(1)} {m.group(2)} {m.group(3)}"
-            
-            m = re.search(r"(MA\d{10,})", back)
-            if m: data["file_no"] = m.group(1)
+            # These metadata values must be read only from their own labels;
+            # a free scan-wide search can mistake MRZ, dates, or address text
+            # for an old passport/file number.
+            old_match = None
+            for old_line in str(back).splitlines():
+                if not re.search(r"old\s+passport|previous\s+passport",
+                                 old_line, re.IGNORECASE):
+                    continue
+                number_match = re.search(r"\b([A-Z]\s?\d{7})\b", old_line,
+                                         re.IGNORECASE)
+                if not number_match:
+                    continue
+                tail = old_line[number_match.end():]
+                date_match = re.search(r"\b(\d{2}/\d{2}/\d{4})\b", tail)
+                old_match = (
+                    re.sub(r"\s+", "", number_match.group(1)).upper(),
+                    date_match.group(1) if date_match else "",
+                    "",
+                )
+                if date_match:
+                    place_tail = tail[date_match.end():]
+                    place_match = re.search(r"\b([A-Z]{2,})\b", place_tail,
+                                            re.IGNORECASE)
+                    if place_match:
+                        old_match = (old_match[0], old_match[1],
+                                     place_match.group(1).upper())
+                break
+            if old_match:
+                old_no, old_date, old_place = old_match
+                data["old_passport"] = " ".join(
+                    value for value in (old_no, old_date, old_place) if value)
+                log_event("PASSPORT_READER", "BACK_FIELD_EXTRACTED", db=self.db,
+                          field="old_passport", value_length=len(data["old_passport"]))
+            else:
+                # Preserve support for layouts where the label is on the line
+                # immediately before the value.
+                old_match = re.search(
+                    r"\b([A-Z]\d{7})\s+(\d{2}/\d{2}/\d{4})\s+([A-Z]{2,})\b",
+                    back, re.IGNORECASE)
+                if old_match and re.search(r"old\s+passport|previous\s+passport",
+                                           back, re.IGNORECASE):
+                    data["old_passport"] = " ".join(
+                        part.upper() for part in old_match.groups() if part)
+                    log_event("PASSPORT_READER", "BACK_FIELD_EXTRACTED",
+                              db=self.db, field="old_passport",
+                              value_length=len(data["old_passport"]))
+
+            file_match = re.search(
+                r"(?:file\s*(?:no|number)|file\s*ref(?:erence)?)[^\n:]*"
+                r"[:\-/]?\s*([A-Z]{1,4}\s?\d{8,})\b",
+                back, re.IGNORECASE)
+            if file_match:
+                data["file_no"] = re.sub(r"\s+", "", file_match.group(1)).upper()
+                log_event("PASSPORT_READER", "BACK_FIELD_EXTRACTED", db=self.db,
+                          field="file_no", value_length=len(data["file_no"]))
 
         return data
 
@@ -1221,39 +1273,19 @@ class PassportReaderTab:
             except Exception:
                 pass
             return
-        table.controls.append(ft.Row([self._cell(h, 135) for h in headers],
-                                     wrap=False, scroll=ft.ScrollMode.AUTO))
+        # Desktop uses the same field-by-field comparison cards as mobile.
+        # The old wide table forced horizontal swipes and made the two
+        # authoritative values difficult to verify on a browser window.
+        table.controls.append(ft.Text(
+            "Results — Passport OCR is shown on the left and Traveler-form data on the right.",
+            size=11, color="#475569"))
         for r in rows:
-            data = self._get_all_fields(r)
-            comparisons = self._build_comparisons(r, data)
-            data["status"] = _STATUS_PDF.get(
-                str(r.get("status", data["status"])),
-                str(r.get("status", data["status"])))
-            values = [
-                ("traveler", data["traveler"]),
-                ("traveler_folder", data["traveler_folder"]),
-                ("type", data["type"]),
-                ("code", data["code"]), ("nationality", data["nationality"]),
-                ("passport_no", data["passport_no"]),
-                ("surname", data["surname"]),
-                ("given_names", data["given_names"]),
-                ("dob", data["dob"]), ("sex", data["sex"]),
-                ("place_of_birth", data["place_of_birth"]),
-                ("place_of_issue", data["place_of_issue"]),
-                ("date_of_issue", data["date_of_issue"]),
-                ("expiry", data["expiry"]), ("mrz", data["mrz"]),
-                ("barcode", data["barcode"]), ("father", data["father"]),
-                ("mother", data["mother"]), ("spouse", data["spouse"]),
-                ("address", data["address"]),
-                ("old_passport", data["old_passport"]),
-                ("file_no", data["file_no"]), ("status", data["status"]),
-            ]
-            table.controls.append(ft.Row(
-                [self._cell(v, mismatch=not comparisons[k]["match"])
-                 if k in comparisons else self._cell(v)
-                 for k, v in values],
-                wrap=False, scroll=ft.ScrollMode.AUTO,
-                vertical_alignment=ft.CrossAxisAlignment.START))
+            card = self._mobile_card(r)
+            try:
+                card.expand = True
+            except Exception:
+                pass
+            table.controls.append(card)
         try:
             table.update()
         except Exception:
@@ -1554,21 +1586,26 @@ class PassportReaderTab:
         self._local_status_update()
 
     def _export_fields(self):
-        fields = ["traveler_id", "traveler_name", "traveler_folder",
-                  "passport_no", "surname",
-                "given_names", "nationality", "date_of_birth", "sex",
-                "passport_expiry", "issuing_country", "pages_read",
-                "front_status", "back_status",
-                "page_1_status", "last_page_status",
-                "status", "mrz_valid", "review_required", "review_reason",
-                "source_file", "source_files",
-                "front_page_ocr", "back_page_ocr",
-                "page_1_ocr", "page_2_ocr", "last_page_ocr", "page_ocr"]
-        for field in self._comparison_field_order():
-            fields.extend((f"comparison_{field}_traveler_label",
-                           f"comparison_{field}_traveler_value",
-                           f"comparison_{field}_match"))
-        return fields
+        return [key for key, _label in self._export_columns()]
+
+    def _export_columns(self):
+        """Stable, labeled columns shared by CSV, Excel, and PDF exports."""
+        fields = self._comparison_field_order() + ["old_passport", "file_no"]
+        columns = [
+            ("traveler", "Traveler"),
+            ("traveler_folder", "Traveler folder"),
+            ("record_type", "Record"),
+        ]
+        columns.extend(
+            (field, f"{field.replace('_', ' ').title()} (Passport / Traveler)")
+            for field in fields
+        )
+        columns.extend([
+            ("status", "Status"),
+            ("mismatch_fields", "Mismatch fields"),
+            ("review_reason", "Review reason"),
+        ])
+        return columns
 
     def _comparison_field_order(self):
         return ["passport_no", "surname", "given_names", "dob", "sex",
@@ -1576,23 +1613,35 @@ class PassportReaderTab:
                 "place_of_issue", "father", "mother", "spouse", "address"]
 
     def _export_row_with_comparison(self, row):
-        """Return an export row with labeled Traveler-form comparison values."""
-        result = dict(row)
+        """Return the Passport OCR row and Traveler-form row for one traveler."""
         data = self._get_all_fields(row)
-        result["traveler_folder"] = data.get("traveler_folder", "")
         comparisons = self._build_comparisons(row, data)
         values = self._comparison_values(row, data)
-        for field in self._comparison_field_order():
-            comparison = comparisons.get(field, {})
-            expected = values.get(field, ("", "", False))[1]
-            result[f"comparison_{field}_traveler_label"] = \
-                self._traveler_form_label(field)
-            result[f"comparison_{field}_traveler_value"] = str(
-                expected or "")
-            result[f"comparison_{field}_match"] = (
-                "MATCH" if comparison.get("match") is True else
-                "MISMATCH" if comparison.get("match") is False else "N/A")
-        return result
+        fields = self._comparison_field_order() + ["old_passport", "file_no"]
+        mismatch = [field for field, item in comparisons.items()
+                    if not item.get("match")]
+        base = {
+            "traveler": str(data.get("traveler") or row.get("traveler_id") or ""),
+            "traveler_folder": str(data.get("traveler_folder") or ""),
+            "status": str(data.get("status") or row.get("status") or ""),
+            "mismatch_fields": ", ".join(mismatch),
+            "review_reason": str(row.get("review_reason") or ""),
+        }
+        ocr = dict(base, record_type="Passport OCR")
+        traveler = dict(base, record_type="Traveler form")
+        for field in fields:
+            ocr[field] = str(data.get(field) or "")
+            traveler[field] = (str(values.get(field, ("", "", False))[1] or "")
+                               if field in self._comparison_field_order() else "")
+        return [ocr, traveler]
+
+    def _export_rows_with_separators(self, rows):
+        export_rows = []
+        for index, row in enumerate(rows):
+            export_rows.extend(self._export_row_with_comparison(row))
+            if index < len(rows) - 1:
+                export_rows.append({key: "" for key in self._export_fields()})
+        return export_rows
 
     def export(self, kind, local=False):
         log_event("PASSPORT_READER", "EXPORT_START", db=self.db,
@@ -1611,28 +1660,44 @@ class PassportReaderTab:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         prefix = "passport_reader_local" if local else "passport_reader"
         path = out / f"{prefix}_{stamp}.{kind}"
-        fields = self._export_fields()
-        export_rows = [self._export_row_with_comparison(row) for row in rows]
+        columns = self._export_columns()
+        fields = [key for key, _label in columns]
+        export_rows = self._export_rows_with_separators(rows)
         try:
             if kind == "csv":
                 with path.open("w", newline="", encoding="utf-8-sig") as f:
-                    writer = csv.DictWriter(f, fieldnames=fields,
+                    writer = csv.DictWriter(f, fieldnames=[label for _key, label in columns],
                                             extrasaction="ignore")
                     writer.writeheader()
-                    writer.writerows(export_rows)
+                    for row in export_rows:
+                        writer.writerow({label: row.get(key, "")
+                                         for key, label in columns})
             elif kind == "xlsx":
                 from openpyxl import Workbook
                 from openpyxl.styles import Font, PatternFill, Alignment
                 wb = Workbook()
                 ws = wb.active
                 ws.title = "Passport Reader"
-                ws.append(fields)
+                ws.append([label for _key, label in columns])
                 for c in ws[1]:
                     c.font = Font(bold=True, color="FFFFFF")
                     c.fill = PatternFill("solid", fgColor="1E3A8A")
                     c.alignment = Alignment(wrap_text=True)
                 for row in export_rows:
                     ws.append([row.get(k, "") for k in fields])
+                    if row.get("record_type") in ("Passport OCR", "Traveler form"):
+                        row_number = ws.max_row
+                        mismatch = {item.strip() for item in
+                                    str(row.get("mismatch_fields") or "").split(",")
+                                    if item.strip()}
+                        for col_index, (key, _label) in enumerate(columns, start=1):
+                            if key in mismatch:
+                                cell = ws.cell(row=row_number, column=col_index)
+                                cell.font = Font(color="FFFFFF")
+                                cell.fill = PatternFill("solid", fgColor="B91C1C")
+                    elif not any(str(value or "") for value in row.values()):
+                        for cell in ws[ws.max_row]:
+                            cell.fill = PatternFill("solid", fgColor="E5E7EB")
                 ws.freeze_panes = "A2"
                 for col in ws.columns:
                     ws.column_dimensions[col[0].column_letter].width = \
@@ -1686,26 +1751,31 @@ class PassportReaderTab:
                                 topMargin=8 * mm, bottomMargin=8 * mm)
         page_w, _ = landscape(A4)
         usable = page_w - 16 * mm
-        fields = self._comparison_field_order()
-        headers = ["Traveler", "Record"] + [
+        fields = self._comparison_field_order() + ["old_passport", "file_no"]
+        headers = ["Traveler", "Traveler folder", "Record"] + [
             f"{field.replace('_', ' ').title()} / "
-            f"{self._traveler_form_label(field)}" for field in fields]
+            f"{self._traveler_form_label(field)}" if field in self._comparison_field_order()
+            else field.replace("_", " ").title() for field in fields]
         data = [[Paragraph(xml_escape(header), styleH) for header in headers]]
         mismatch_cells = []
-        for r in rows:
+        for row_index, r in enumerate(rows):
             d = self._get_all_fields(r)
             comparisons = self._build_comparisons(r, d)
             values = self._comparison_values(r, d)
             traveler_title = str(d.get("traveler") or r.get("traveler_id") or "Unknown")
+            folder = str(d.get("traveler_folder") or "")
             ocr_row = [Paragraph(xml_escape(traveler_title), styleN),
+                       Paragraph(xml_escape(folder), styleN),
                        Paragraph("Passport OCR", styleN)]
             traveler_row = [Paragraph(xml_escape(traveler_title), styleN),
+                            Paragraph(xml_escape(folder), styleN),
                             Paragraph("Traveler form", styleN)]
             ocr_index = len(data)
             traveler_index = ocr_index + 1
-            for column_index, field in enumerate(fields, start=2):
+            for column_index, field in enumerate(fields, start=3):
                 ocr_value = str(d.get(field, "") or "")
-                traveler_value = str(values.get(field, ("", "", False))[1] or "")
+                traveler_value = (str(values.get(field, ("", "", False))[1] or "")
+                                  if field in self._comparison_field_order() else "")
                 comparison = comparisons.get(field)
                 ocr_row.append(Paragraph(xml_escape(ocr_value).replace("\n", "<br/>"), styleN))
                 traveler_row.append(Paragraph(xml_escape(traveler_value).replace("\n", "<br/>"), styleN))
@@ -1715,9 +1785,11 @@ class PassportReaderTab:
                         (traveler_index, column_index),
                     ])
             data.extend([ocr_row, traveler_row])
+            if row_index < len(rows) - 1:
+                data.append([Paragraph("", styleN) for _ in headers])
         # Give long address fields more room while keeping every required
         # comparison column visible and fitting automatically on the page.
-        base_widths = [26, 18] + [14] * len(fields)
+        base_widths = [24, 26, 18] + [14] * len(fields)
         base_widths[base_widths.index(max(base_widths))] = 30
         scale = usable / sum(base_widths)
         col_widths = [width * scale for width in base_widths]
@@ -1739,8 +1811,9 @@ class PassportReaderTab:
         story = [
             Paragraph("Passport Reader — OCR and Traveler Record Comparison", styleTitle),
             Paragraph("Each passport uses two aligned rows: Passport OCR followed by the "
-                      "Traveler form record. Red cells identify mismatches. Raw page OCR "
-                      "text is intentionally excluded.",
+                      "Traveler form record, with one blank separator before the next "
+                      "traveler. Red cells identify mismatches. Raw page OCR text is "
+                      "intentionally excluded.",
                       styles["BodyText"]),
             Spacer(1, 5), table,
         ]
