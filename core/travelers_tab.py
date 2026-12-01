@@ -56,7 +56,8 @@ from pathlib import Path
 from datetime import datetime
 import pandas as pd
 
-from core.helpers import get_app_base_path, send_file_to_user
+from core.helpers import (get_app_base_path, send_file_to_user,
+                          responsive_dialog_size)
 try:
     from core.runtime_logging import log_event, log_exception
 except ImportError:
@@ -2266,9 +2267,12 @@ class TravelerViewDialog:
                         content=ft.Text(
                             f"📎 {os.path.basename(str(rel))}",
                             size=11, color="#2980b9",
-                            weight=ft.FontWeight.BOLD),
+                            weight=ft.FontWeight.BOLD,
+                            selectable=True, no_wrap=False,
+                            max_lines=4),
                         on_click=(lambda e, p=abs_path:
                                   self._open_document(p)),
+                        expand=True,
                         padding=ft.Padding.symmetric(
                             horizontal=6, vertical=3),
                     )
@@ -2278,7 +2282,7 @@ class TravelerViewDialog:
                                 label, size=11,
                                 weight=ft.FontWeight.BOLD,
                                 color=ft.Colors.BLUE_GREY_800),
-                            width=160),
+                            width=140),
                         link,
                     ], spacing=8))
                 else:
@@ -2288,9 +2292,14 @@ class TravelerViewDialog:
                                 label, size=11,
                                 weight=ft.FontWeight.BOLD,
                                 color=ft.Colors.BLUE_GREY_800),
-                            width=160),
-                        ft.Text(f"⚠️ {os.path.basename(str(rel))}",
-                                size=11, color="#e74c3c"),
+                            width=140),
+                        ft.Container(
+                            content=ft.Text(
+                                f"⚠️ {os.path.basename(str(rel))}",
+                                size=11, color="#e74c3c",
+                                selectable=True, no_wrap=False,
+                                max_lines=4),
+                            expand=True),
                     ], spacing=8))
                     if log_event is not None:
                         log_event("TRAVELERS", "VIEW_DOCUMENT_MISSING",
@@ -2360,10 +2369,16 @@ class TravelerViewDialog:
                     ),
                 ]))
 
-        page_w = getattr(self.page, "width", None) or 900
-        page_h = getattr(self.page, "height", None) or 700
-        view_w = min(800, max(320, int(page_w) - 32))
-        view_h = min(580, max(280, int(page_h) - 120))
+        view_w, view_h = responsive_dialog_size(
+            self.page, desktop_width=760, desktop_height=560,
+            min_width=280, min_height=280,
+            horizontal_margin=24, vertical_margin=140)
+        if log_event is not None:
+            log_event("TRAVELERS", "VIEW_DIALOG_LAYOUT", db=self.db,
+                      traveler_id=str(t.get("id") or ""),
+                      page_width=getattr(self.page, "width", None),
+                      page_height=getattr(self.page, "height", None),
+                      dialog_width=view_w, dialog_height=view_h)
 
         self.dialog = ft.AlertDialog(
             modal=True,
