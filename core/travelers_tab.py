@@ -2294,6 +2294,11 @@ class TravelerViewDialog:
                         ft.Text(f"⚠️ {os.path.basename(str(rel))}",
                                 size=11, color="#e74c3c"),
                     ], spacing=8))
+                    if log_event is not None:
+                        log_event("TRAVELERS", "VIEW_DOCUMENT_MISSING",
+                                  level="ERROR", db=self.db,
+                                  traveler_id=str(t.get("id") or ""),
+                                  document=key, reference=str(rel))
             else:
                 doc_rows.append(ft.Row([
                     ft.Container(
@@ -2384,16 +2389,39 @@ class TravelerViewDialog:
     def _open_document(self, abs_path):
         try:
             if not os.path.exists(abs_path):
+                if log_event is not None:
+                    log_event("TRAVELERS", "VIEW_DOCUMENT_OPEN_FAILED",
+                              level="ERROR", db=self.db,
+                              traveler_id=str(self.traveler.get("id") or ""),
+                              reason="file_not_found")
                 self._snack(f"⚠️ File not found: {abs_path}")
                 return
+            if log_event is not None:
+                log_event("TRAVELERS", "VIEW_DOCUMENT_OPEN_START",
+                          db=self.db,
+                          traveler_id=str(self.traveler.get("id") or ""),
+                          extension=Path(abs_path).suffix.lower())
             url = send_file_to_user(self.page, abs_path, "Document")
             if url:
                 self.page.launch_url(url)
                 self._snack(f"📎 Opened: {os.path.basename(abs_path)}")
+                if log_event is not None:
+                    log_event("TRAVELERS", "VIEW_DOCUMENT_OPEN_QUEUED",
+                              db=self.db,
+                              traveler_id=str(self.traveler.get("id") or ""))
             else:
+                if log_event is not None:
+                    log_event("TRAVELERS", "VIEW_DOCUMENT_OPEN_FAILED",
+                              level="ERROR", db=self.db,
+                              traveler_id=str(self.traveler.get("id") or ""),
+                              reason="serve_failed")
                 self._snack("⚠️ Could not serve file")
         except Exception as ex:
             print(f"[TRAVELER-VIEW] open_document failed: {ex}")
+            if log_exception is not None:
+                log_exception("TRAVELERS", "VIEW_DOCUMENT_OPEN_FAILED", ex,
+                              db=self.db,
+                              traveler_id=str(self.traveler.get("id") or ""))
             self._snack(f"⚠️ Could not open: {ex}")
             
     def _close_dialog(self):
