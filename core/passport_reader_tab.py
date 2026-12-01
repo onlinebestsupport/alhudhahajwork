@@ -152,6 +152,10 @@ class PassportReaderTab:
 
     def refresh(self):
         try:
+            selected_id = str(self.traveler_dropdown.value or "").strip()
+            self._load_traveler_choices()
+            if selected_id in self._traveler_by_id:
+                self.traveler_dropdown.value = selected_id
             if self.rows:
                 self._render_rows(self.rows, self.table)
             if self.local_rows:
@@ -903,7 +907,16 @@ class PassportReaderTab:
                     addr_lines.append(line)
             
             if addr_lines:
-                data["address"] = self._clean_ocr_noise(", ".join(addr_lines))
+                address = self._clean_ocr_noise(", ".join(addr_lines))
+                # Indian passport addresses commonly terminate at the country
+                # name. Phone OCR frequently appends fragments from the next
+                # line (for example `5, =, =, ...`) after INDIA. Keep the
+                # complete address through the final INDIA and discard only
+                # that unlabelled trailing OCR spill.
+                india_end = address.upper().rfind("INDIA")
+                if india_end >= 0:
+                    address = address[:india_end + len("INDIA")]
+                data["address"] = address.strip(" ,.-")
 
             m = re.search(r"([A-Z]\d{7})\s+(\d{2}/\d{2}/\d{4})\s+([A-Z]+)", back)
             if m: data["old_passport"] = f"{m.group(1)} {m.group(2)} {m.group(3)}"
@@ -913,12 +926,129 @@ class PassportReaderTab:
 
         return data
 
-    def _cell(self, value, width=130):
+    def _comparison_traveler(self, row):
+        traveler_id = str(row.get("traveler_id", "") or "").strip()
+        return self._traveler_by_id.get(traveler_id)
+
+    def _compare_text(self, ocr_value, traveler_value, date=False):
+        """Return a conservative comparison result without auto-correcting OCR."""
+        ocr = re.sub(r"\s+", " ", str(ocr_value or "")).strip()
+        expected = re.sub(r"\s+", " ", str(traveler_value or "")).strip()
+        if not ocr or not expected:
+            return None
+        if date:
+            def canonical(value):
+                parts = re.findall(r"\d+", value)
+                return "".join(parts) if len(parts) == 3 else value.upper()
+            return canonical(ocr) == canonical(expected)
+        left = re.sub(r"[^A-Z0-9]", "", ocr.upper())
+        right = re.sub(r"[^A-Z0-9]", "", expected.upper())
+        return bool(left and right and left == right)
+
+    def _comparison_values(self, row, data):
+        """Map displayed OCR fields to the authoritative traveler record."""
+        traveler = self._comparison_traveler(row)
+        if not traveler:
+            return {}
+        return {
+            "passport_no": (data.get("passport_no"),
+                            traveler.get("passport_no"), False),
+            "surname": (data.get("surname"), traveler.get("last_name"), False),
+            "given_names": (data.get("given_names"),
+                            traveler.get("first_name"), False),
+            "dob": (data.get("dob"), traveler.get("dob"), True),
+            "expiry": (data.get("expiry"),
+                       traveler.get("passport_expiry_date"), True),
+            "place_of_birth": (data.get("place_of_birth"),
+                               traveler.get("place_of_birth"), False),
+            "place_of_issue": (data.get("place_of_issue"),
+                               traveler.get("place_of_issue"), False),
+            "father": (data.get("father"), traveler.get("father_name"), False),
+            "mother": (data.get("mother"), traveler.get("mother_name"), False),
+            "spouse": (data.get("spouse"), traveler.get("spouse_name"), False),
+            "address": (data.get("address"),
+                        traveler.get("passport_address"), False),
+        }
+
+    def _build_comparisons(self, row, data):
+        comparisons = {}
+        for field, (ocr, expected, date) in self._comparison_values(
+                row, data).items():
+            match = self._compare_text(ocr, expected, date=date)
+            if match is None:
+                continue
+            comparisons[field] = {
+                "ocr": str(ocr or ""),
+                "traveler": str(expected or ""),
+                "match": bool(match),
+            }
+        mismatches = [field for field, value in comparisons.items()
+                      if not value["match"]]
+        baseline = row.setdefault("_comparison_baseline", {
+            "status": row.get("status", ""),
+            "review_required": bool(row.get("review_required")),
+        })
+        row["comparison_mismatch_fields"] = mismatches
+        if mismatches:
+            row["status"] = "REVIEW"
+            row["review_required"] = True
+        else:
+            row["status"] = baseline["status"]
+            row["review_required"] = baseline["review_required"]
+        if log_event is not None:
+            log_event("PASSPORT_READER", "TRAVELER_COMPARISON_COMPLETE",
+                      db=self.db,
+                      traveler_id=str(row.get("traveler_id") or ""),
+                      compared_count=len(comparisons),
+                      mismatch_fields=mismatches,
+                      mismatch_count=len(mismatches))
+        return comparisons
+
+    def _comparison_detail(self, label, value, comparison):
+        if not comparison:
+            return ft.Row([
+                ft.Container(content=ft.Text(label, size=10,
+                                              weight=ft.FontWeight.BOLD),
+                             width=105),
+                ft.Text(str(value or "—"), size=10, selectable=True,
+                        expand=True),
+            ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.START)
+
+        mismatch = not comparison["match"]
+        fg = "#ffffff" if mismatch else "#1f2937"
+        bg = "#b91c1c" if mismatch else "#f8fafc"
+        return ft.Container(
+            content=ft.Column([
+                ft.Text(label, size=10, weight=ft.FontWeight.BOLD, color=fg),
+                ft.ResponsiveRow([
+                    ft.Container(content=ft.Column([
+                        ft.Text("Passport OCR", size=9, color=fg,
+                                weight=ft.FontWeight.BOLD),
+                        ft.Text(str(comparison["ocr"] or "—"), size=10,
+                                color=fg, selectable=True, no_wrap=False),
+                    ], spacing=1), col={"xs": 6, "sm": 6}),
+                    ft.Container(content=ft.Column([
+                        ft.Text("Traveler record", size=9, color=fg,
+                                weight=ft.FontWeight.BOLD),
+                        ft.Text(str(comparison["traveler"] or "—"), size=10,
+                                color=fg, selectable=True, no_wrap=False),
+                    ], spacing=1), col={"xs": 6, "sm": 6}),
+                ], spacing=4, run_spacing=4),
+            ], spacing=2),
+            padding=5, bgcolor=bg, border_radius=4,
+            border=ft.Border.all(1, "#ef4444" if mismatch else "#dbeafe"),
+        )
+
+    def _cell(self, value, width=130, mismatch=False):
+        color = "#ffffff" if mismatch else None
+        bgcolor = "#b91c1c" if mismatch else None
         return ft.Container(
             content=ft.Text(str(value or ""), size=10, selectable=True,
+                            color=color,
                             max_lines=3,
                             overflow=ft.TextOverflow.ELLIPSIS),
-            width=width, padding=4)
+            width=width, padding=4, bgcolor=bgcolor,
+            border_radius=3)
 
     def _is_mobile(self):
         try:
@@ -930,47 +1060,45 @@ class PassportReaderTab:
             token in platform for token in ("ios", "android", "mobile"))
 
     def _mobile_card(self, row):
-        status = str(row.get("status", ""))
-        color = _STATUS_COLOR.get(status, "#b91c1c")
         data = self._get_all_fields(row)
         
         values = [
-            ("Traveler", data["traveler"]),
-            ("Type", data["type"]),
-            ("Code", data["code"]),
-            ("Nationality", data["nationality"]),
-            ("Passport No", data["passport_no"]),
-            ("Surname", data["surname"]),
-            ("Given Name(s)", data["given_names"]),
-            ("DOB", data["dob"]),
-            ("Sex", data["sex"]),
-            ("Place of Birth", data["place_of_birth"]),
-            ("Place of Issue", data["place_of_issue"]),
-            ("Date of Issue", data["date_of_issue"]),
-            ("Date of Expiry", data["expiry"]),
-            ("MRZ", data["mrz"]),
-            ("Barcode", data["barcode"]),
-            ("Father", data["father"]),
-            ("Mother", data["mother"]),
-            ("Spouse", data["spouse"]),
-            ("Address", data["address"]),
-            ("Old Passport", data["old_passport"]),
-            ("File No", data["file_no"]),
+            ("traveler", "Traveler", data["traveler"]),
+            ("type", "Type", data["type"]),
+            ("code", "Code", data["code"]),
+            ("nationality", "Nationality", data["nationality"]),
+            ("passport_no", "Passport No", data["passport_no"]),
+            ("surname", "Surname", data["surname"]),
+            ("given_names", "Given Name(s)", data["given_names"]),
+            ("dob", "DOB", data["dob"]),
+            ("sex", "Sex", data["sex"]),
+            ("place_of_birth", "Place of Birth", data["place_of_birth"]),
+            ("place_of_issue", "Place of Issue", data["place_of_issue"]),
+            ("date_of_issue", "Date of Issue", data["date_of_issue"]),
+            ("expiry", "Date of Expiry", data["expiry"]),
+            ("mrz", "MRZ", data["mrz"]),
+            ("barcode", "Barcode", data["barcode"]),
+            ("father", "Father", data["father"]),
+            ("mother", "Mother", data["mother"]),
+            ("spouse", "Spouse", data["spouse"]),
+            ("address", "Address", data["address"]),
+            ("old_passport", "Old Passport", data["old_passport"]),
+            ("file_no", "File No", data["file_no"]),
         ]
-        details = [
-            ft.Row([
-                ft.Container(content=ft.Text(label, size=10,
-                                              weight=ft.FontWeight.BOLD),
-                             width=105),
-                ft.Text(
-                    (str(value or "—")[:1800] + "…"
-                     if label in ("MRZ", "Address")
-                     and len(str(value or "")) > 1800
-                     else str(value or "—")),
-                    size=10, selectable=True, expand=True),
-            ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.START)
-            for label, value in values
-        ]
+        comparisons = self._build_comparisons(row, data)
+        data["status"] = _STATUS_PDF.get(
+            str(row.get("status", data["status"])),
+            str(row.get("status", data["status"])))
+        status = str(data.get("status", ""))
+        color = _STATUS_COLOR.get(status, "#b91c1c")
+        details = []
+        for key, label, value in values:
+            display_value = (str(value or "—")[:1800] + "…"
+                             if label in ("MRZ", "Address")
+                             and len(str(value or "")) > 1800
+                             else str(value or "—"))
+            details.append(self._comparison_detail(
+                label, display_value, comparisons.get(key)))
         details.insert(0, ft.Text(status or "UNKNOWN", size=13,
                                   weight=ft.FontWeight.BOLD, color=color))
         return ft.Container(content=ft.Column(details, spacing=4),
@@ -998,17 +1126,31 @@ class PassportReaderTab:
                                      wrap=False, scroll=ft.ScrollMode.AUTO))
         for r in rows:
             data = self._get_all_fields(r)
+            comparisons = self._build_comparisons(r, data)
+            data["status"] = _STATUS_PDF.get(
+                str(r.get("status", data["status"])),
+                str(r.get("status", data["status"])))
             values = [
-                data["traveler"], data["type"], data["code"], data["nationality"],
-                data["passport_no"], data["surname"], data["given_names"],
-                data["dob"], data["sex"], data["place_of_birth"],
-                data["place_of_issue"], data["date_of_issue"], data["expiry"],
-                data["mrz"], data["barcode"], data["father"], data["mother"],
-                data["spouse"], data["address"], data["old_passport"],
-                data["file_no"], data["status"]
+                ("traveler", data["traveler"]), ("type", data["type"]),
+                ("code", data["code"]), ("nationality", data["nationality"]),
+                ("passport_no", data["passport_no"]),
+                ("surname", data["surname"]),
+                ("given_names", data["given_names"]),
+                ("dob", data["dob"]), ("sex", data["sex"]),
+                ("place_of_birth", data["place_of_birth"]),
+                ("place_of_issue", data["place_of_issue"]),
+                ("date_of_issue", data["date_of_issue"]),
+                ("expiry", data["expiry"]), ("mrz", data["mrz"]),
+                ("barcode", data["barcode"]), ("father", data["father"]),
+                ("mother", data["mother"]), ("spouse", data["spouse"]),
+                ("address", data["address"]),
+                ("old_passport", data["old_passport"]),
+                ("file_no", data["file_no"]), ("status", data["status"]),
             ]
             table.controls.append(ft.Row(
-                [self._cell(v) for v in values],
+                [self._cell(v, mismatch=not comparisons[k]["match"])
+                 if k in comparisons else self._cell(v)
+                 for k, v in values],
                 wrap=False, scroll=ft.ScrollMode.AUTO,
                 vertical_alignment=ft.CrossAxisAlignment.START))
         try:
