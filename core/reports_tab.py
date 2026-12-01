@@ -33,7 +33,7 @@ from decimal import Decimal
 
 import flet as ft
 import pandas as pd
-from core.helpers import money_decimal
+from core.helpers import money_decimal, send_file_to_user
 
 try:
     from core.settings_manager import SettingsManager
@@ -241,10 +241,9 @@ def _find_photo_path(traveler):
 # 16.1h — _collect_traveler_documents
 # =================================================================================
 def _collect_traveler_documents(traveler):
-    base = _data_base()
+    roots = list(dict.fromkeys((_data_base(), _app_base())))
     tid = traveler.get("id", "")
     folder = tid.replace("/", "_").replace("\\", "_")
-    t_folder = os.path.join(base, "documents", folder)
     specs = [
         ("photo", "📸 Photo", "photos",
          (".jpg", ".jpeg", ".png", ".bmp", ".gif")),
@@ -261,16 +260,23 @@ def _collect_traveler_documents(traveler):
         rel = traveler.get(key, "") or ""
         path = ""
         if rel:
-            p = os.path.join(base, rel)
-            if os.path.exists(p):
-                path = p
+            for root in roots:
+                p = rel if os.path.isabs(str(rel)) else os.path.join(root, rel)
+                if os.path.isfile(p):
+                    path = p
+                    break
         if not path and tid:
-            sub_dir = os.path.join(t_folder, sub)
-            if os.path.exists(sub_dir):
-                for f in os.listdir(sub_dir):
-                    if f.lower().endswith(exts):
-                        path = os.path.join(sub_dir, f)
+            for root in roots:
+                sub_dir = os.path.join(root, "documents", folder, sub)
+                if not os.path.isdir(sub_dir):
+                    continue
+                for f in sorted(os.listdir(sub_dir)):
+                    candidate = os.path.join(sub_dir, f)
+                    if os.path.isfile(candidate) and f.lower().endswith(exts):
+                        path = candidate
                         break
+                if path:
+                    break
         docs.append({
             "key": key, "label": label, "path": path,
             "exists": bool(path),
@@ -1188,6 +1194,13 @@ class ReportsTab(ft.Column):
             self._single_status.color = "#059669"
 
         docs = _collect_traveler_documents(t)
+        if log_event is not None:
+            log_event(
+                "REPORTS", "SINGLE_TRAVELER_DOCUMENTS_RESOLVED", db=self.db,
+                traveler_id=tid,
+                found_keys=[d["key"] for d in docs if d["exists"]],
+                missing_keys=[d["key"] for d in docs if not d["exists"]],
+            )
         self._single_docs_grid.controls.clear()
         for d in docs:
             thumb = ft.Text("✕", size=16, color="#d1d5db")
@@ -1198,6 +1211,11 @@ class ReportsTab(ft.Column):
                                  fit=ft.BoxFit.COVER, border_radius=4)
             elif d["exists"]:
                 thumb = ft.Text("📄", size=18, color="#dc2626")
+            open_button = ft.TextButton(
+                content=ft.Text("Open", size=8),
+                on_click=(lambda e, item=d, traveler_id=tid:
+                          self._open_traveler_document(
+                              item, traveler_id)) if d["exists"] else None)
             self._single_docs_grid.controls.append(ft.Container(
                 content=ft.Column([
                     thumb,
@@ -1206,11 +1224,41 @@ class ReportsTab(ft.Column):
                             text_align=ft.TextAlign.CENTER),
                     ft.Text("●" if d["exists"] else "○", size=7,
                             color="#059669" if d["exists"] else "#dc2626"),
+                    open_button,
                 ], horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                    spacing=2),
                 padding=5, bgcolor="#f8fafc",
                 border=ft.Border.all(1, ft.Colors.GREY_200),
                 border_radius=8))
+
+    def _open_traveler_document(self, document, traveler_id):
+        """Open/download a resolved document through the mobile-safe helper."""
+        path = str(document.get("path") or "")
+        if not path or not os.path.isfile(path):
+            if log_event is not None:
+                log_event("REPORTS", "TRAVELER_DOCUMENT_OPEN_FAILED",
+                          level="ERROR", db=self.db, traveler_id=traveler_id,
+                          document=document.get("key", ""), reason="file_missing")
+            return
+        try:
+            if log_event is not None:
+                log_event("REPORTS", "TRAVELER_DOCUMENT_OPEN_START",
+                          db=self.db, traveler_id=traveler_id,
+                          document=document.get("key", ""),
+                          extension=os.path.splitext(path)[1].lower())
+            send_file_to_user(self.page_ref, path,
+                              f"Traveler {document.get('label', 'document')}")
+            if log_event is not None:
+                log_event("REPORTS", "TRAVELER_DOCUMENT_OPEN_QUEUED",
+                          db=self.db, traveler_id=traveler_id,
+                          document=document.get("key", ""))
+        except Exception as ex:
+            print(f"[REPORTS] document open: {ex}")
+            if log_event is not None:
+                log_event("REPORTS", "TRAVELER_DOCUMENT_OPEN_FAILED",
+                          level="ERROR", db=self.db, traveler_id=traveler_id,
+                          document=document.get("key", ""),
+                          reason=type(ex).__name__)
 
     # =============================================================================
     # 16.2.13 — Standard Reports tab  (v1.3 — TextFields use _field helper)
