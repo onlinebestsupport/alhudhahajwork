@@ -78,6 +78,16 @@ def _app_base():
     return here
 
 
+def _data_base():
+    """Resolve durable traveler files before falling back to the app folder."""
+    configured = str(os.getenv("APP_DATA_DIR", "") or "").strip()
+    if configured:
+        return configured
+    app_base = _app_base()
+    durable = os.path.join(app_base, "data")
+    return durable if os.path.isdir(durable) else app_base
+
+
 # =================================================================================
 # 16.1c — _fmt_inr_
 # =================================================================================
@@ -193,12 +203,14 @@ def _photo_data_uri(path):
 # 16.1g — _find_photo_path
 # =================================================================================
 def _find_photo_path(traveler):
-    base = _app_base()
+    data_base = _data_base()
+    app_base = _app_base()
     rel = (traveler.get("photo", "") or "").strip()
     if rel:
-        p = os.path.join(base, rel)
-        if os.path.exists(p):
-            return p
+        for root in (data_base, app_base, ""):
+            p = rel if os.path.isabs(rel) else os.path.join(root, rel)
+            if os.path.isfile(p):
+                return p
     tid = str(traveler.get("id", "") or "").strip()
     if not tid:
         return None
@@ -208,19 +220,20 @@ def _find_photo_path(traveler):
         tid.replace("/", "_").replace("\\", "_").lower(),
     ]))
     sub_variants = ["photos", "photo", "images", "img", ""]
-    for folder in folder_variants:
-        for sub in sub_variants:
-            pdir = (os.path.join(base, "documents", folder, sub)
-                    if sub else os.path.join(base, "documents", folder))
-            if not os.path.exists(pdir):
-                continue
-            try:
-                for f in os.listdir(pdir):
-                    if f.lower().endswith(
-                            (".jpg", ".jpeg", ".png", ".bmp", ".gif")):
-                        return os.path.join(pdir, f)
-            except Exception:
-                pass
+    for root in (data_base, app_base):
+        for folder in folder_variants:
+            for sub in sub_variants:
+                pdir = (os.path.join(root, "documents", folder, sub)
+                        if sub else os.path.join(root, "documents", folder))
+                if not os.path.isdir(pdir):
+                    continue
+                try:
+                    for filename in sorted(os.listdir(pdir)):
+                        if filename.lower().endswith(
+                                (".jpg", ".jpeg", ".png", ".bmp", ".gif")):
+                            return os.path.join(pdir, filename)
+                except Exception:
+                    pass
     return None
 
 
@@ -228,7 +241,7 @@ def _find_photo_path(traveler):
 # 16.1h — _collect_traveler_documents
 # =================================================================================
 def _collect_traveler_documents(traveler):
-    base = _app_base()
+    base = _data_base()
     tid = traveler.get("id", "")
     folder = tid.replace("/", "_").replace("\\", "_")
     t_folder = os.path.join(base, "documents", folder)
@@ -1527,6 +1540,11 @@ class ReportsTab(ft.Column):
                     f"{t.get('last_name','')}").strip() or "Unknown"
             pp = _find_photo_path(t)
             uri = _photo_data_uri(pp) if pp else None
+            if log_event is not None:
+                log_event("REPORTS", "PHOTO_VIEWER_RENDERED", db=self.db,
+                          traveler_id=str(t.get("id") or ""), found=bool(uri),
+                          extension=(os.path.splitext(pp)[1].lower()
+                                     if pp else ""))
             if uri:
                 self._photo_display.content = ft.Column([
                     ft.Image(src=uri, height=340, fit=ft.BoxFit.CONTAIN),
