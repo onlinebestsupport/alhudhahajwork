@@ -2276,23 +2276,23 @@ class TravelerViewDialog:
                         padding=ft.Padding.symmetric(
                             horizontal=6, vertical=3),
                     )
-                    doc_rows.append(ft.Row([
+                    doc_rows.append(ft.Column([
                         ft.Container(
                             content=ft.Text(
                                 label, size=11,
                                 weight=ft.FontWeight.BOLD,
                                 color=ft.Colors.BLUE_GREY_800),
-                            width=140),
+                            expand=True),
                         link,
-                    ], spacing=8))
+                    ], spacing=2, expand=True))
                 else:
-                    doc_rows.append(ft.Row([
+                    doc_rows.append(ft.Column([
                         ft.Container(
                             content=ft.Text(
                                 label, size=11,
                                 weight=ft.FontWeight.BOLD,
                                 color=ft.Colors.BLUE_GREY_800),
-                            width=140),
+                            expand=True),
                         ft.Container(
                             content=ft.Text(
                                 f"⚠️ {os.path.basename(str(rel))}",
@@ -2300,22 +2300,22 @@ class TravelerViewDialog:
                                 selectable=True, no_wrap=False,
                                 max_lines=4),
                             expand=True),
-                    ], spacing=8))
+                    ], spacing=2, expand=True))
                     if log_event is not None:
                         log_event("TRAVELERS", "VIEW_DOCUMENT_MISSING",
                                   level="ERROR", db=self.db,
                                   traveler_id=str(t.get("id") or ""),
                                   document=key, reference=str(rel))
             else:
-                doc_rows.append(ft.Row([
+                doc_rows.append(ft.Column([
                     ft.Container(
                         content=ft.Text(
                             label, size=11,
                             weight=ft.FontWeight.BOLD,
                             color=ft.Colors.BLUE_GREY_800),
-                        width=160),
+                        expand=True),
                     ft.Text("❌ Missing", size=11, color="#95a5a6"),
-                ], spacing=8))
+                ], spacing=2, expand=True))
 
         documents_tab = ft.Column(
             controls=[section_card("📎 Documents", doc_rows)],

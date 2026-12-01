@@ -310,7 +310,7 @@ class LoginView:
             # Never autofocus a login field in web mode. Safari and Chrome may
             # open the software keyboard before the submit button is visible.
             autofocus=False,
-            text_size=13,
+            text_size=16 if self.is_narrow else 13,
             height=56,
             expand=True,
             on_submit=lambda e: self._do_login(None),
@@ -323,7 +323,7 @@ class LoginView:
             prefix_icon=ft.Icons.LOCK_OUTLINE,
             password=True,
             can_reveal_password=True,
-            text_size=13,
+            text_size=16 if self.is_narrow else 13,
             height=56,
             expand=True,
             on_submit=lambda e: self._do_login(None),
@@ -383,7 +383,7 @@ class LoginView:
             hint_text="Enter the answer",
             prefix_icon=ft.Icons.CALCULATE,
             keyboard_type=ft.KeyboardType.NUMBER,
-            text_size=13,
+            text_size=16 if self.is_narrow else 13,
             height=56,
             expand=True,
             on_submit=lambda e: self._do_login(None),

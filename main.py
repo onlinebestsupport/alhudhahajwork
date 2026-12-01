@@ -414,9 +414,17 @@ def flet_main(page: ft.Page):
                 width: 100%; height: 100%;
                 overflow-x: hidden;
                 -webkit-text-size-adjust: 100%;
+                touch-action: manipulation;
                 font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
             }
             * { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
+            input, textarea, select {
+                font-size: 16px !important;
+                -webkit-text-size-adjust: 100%;
+            }
+            button, a, input, textarea, select {
+                touch-action: manipulation;
+            }
             flt-dialog, .flt-dialog { max-width: 100vw !important; }
             flt-view, .flt-view { overflow-x: hidden !important; }
         """
