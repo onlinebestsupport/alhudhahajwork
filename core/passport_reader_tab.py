@@ -709,7 +709,8 @@ class PassportReaderTab:
                           flags=re.IGNORECASE).strip()
         label_patterns = (
             r"father", r"mother", r"spouse", r"address", r"old\s+passport",
-            r"file\s+no", r"pin\s*[:.]?",
+            r"old\s*(?:passport\s*)?(?:no|number)",
+            r"file\s*(?:no|number|ref(?:erence)?)", r"pin\s*[:.]?",
         )
         scored = []
         for index, segment in enumerate(segments):
@@ -993,16 +994,30 @@ class PassportReaderTab:
             # These metadata values must be read only from their own labels;
             # a free scan-wide search can mistake MRZ, dates, or address text
             # for an old passport/file number.
+            metadata_lines = [re.sub(r"\s+", " ", str(line or "")).strip()
+                              for line in str(back).splitlines()]
+            metadata_lines = [line for line in metadata_lines if line]
             old_match = None
-            for old_line in str(back).splitlines():
-                if not re.search(r"old\s+passport|previous\s+passport",
-                                 old_line, re.IGNORECASE):
+            old_label = re.compile(
+                r"(?:old\s*(?:passport\s*)?(?:no|number)|"
+                r"previous\s+passport)", re.IGNORECASE)
+            for index, old_line in enumerate(metadata_lines):
+                label_match = old_label.search(old_line)
+                if not label_match:
                     continue
-                number_match = re.search(r"\b([A-Z]\s?\d{7})\b", old_line,
-                                         re.IGNORECASE)
+                candidates = [old_line[label_match.end():]]
+                candidates.extend(metadata_lines[index + 1:index + 3])
+                number_match = None
+                source_tail = ""
+                for candidate in candidates:
+                    number_match = re.search(r"\b([A-Z]\s?\d{7})\b",
+                                             candidate, re.IGNORECASE)
+                    if number_match:
+                        source_tail = candidate[number_match.end():]
+                        break
                 if not number_match:
                     continue
-                tail = old_line[number_match.end():]
+                tail = source_tail
                 date_match = re.search(r"\b(\d{2}/\d{2}/\d{4})\b", tail)
                 old_match = (
                     re.sub(r"\s+", "", number_match.group(1)).upper(),
@@ -1029,22 +1044,39 @@ class PassportReaderTab:
                 old_match = re.search(
                     r"\b([A-Z]\d{7})\s+(\d{2}/\d{2}/\d{4})\s+([A-Z]{2,})\b",
                     back, re.IGNORECASE)
-                if old_match and re.search(r"old\s+passport|previous\s+passport",
-                                           back, re.IGNORECASE):
+                if old_match and re.search(
+                        r"old\s*(?:passport\s*)?(?:no|number)|"
+                        r"previous\s+passport", back, re.IGNORECASE):
                     data["old_passport"] = " ".join(
                         part.upper() for part in old_match.groups() if part)
                     log_event("PASSPORT_READER", "BACK_FIELD_EXTRACTED",
                               db=self.db, field="old_passport",
                               value_length=len(data["old_passport"]))
 
-            file_match = re.search(
-                r"(?:file\s*(?:no|number)|file\s*ref(?:erence)?)[^\n:]*"
-                r"[:\-/]?\s*([A-Z]{1,4}\s?\d{8,})\b",
-                back, re.IGNORECASE)
+            file_label = re.compile(
+                r"file\s*(?:no|number|ref(?:erence)?)", re.IGNORECASE)
+            file_match = None
+            for index, file_line in enumerate(metadata_lines):
+                label_match = file_label.search(file_line)
+                if not label_match:
+                    continue
+                candidates = [file_line[label_match.end():]]
+                candidates.extend(metadata_lines[index + 1:index + 3])
+                for candidate in candidates:
+                    file_match = re.search(
+                        r"\b([A-Z]{1,4}\s?\d{6,})\b", candidate,
+                        re.IGNORECASE)
+                    if file_match:
+                        break
+                if file_match:
+                    break
             if file_match:
                 data["file_no"] = re.sub(r"\s+", "", file_match.group(1)).upper()
                 log_event("PASSPORT_READER", "BACK_FIELD_EXTRACTED", db=self.db,
                           field="file_no", value_length=len(data["file_no"]))
+            else:
+                log_event("PASSPORT_READER", "BACK_METADATA_SKIPPED", db=self.db,
+                          field="file_no", reason="label_or_value_not_found")
 
         return data
 
