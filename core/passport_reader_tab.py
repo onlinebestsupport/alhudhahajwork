@@ -7,6 +7,7 @@ import multiprocessing
 import os
 import queue
 import re
+import textwrap
 import traceback
 import uuid
 from datetime import datetime
@@ -1741,6 +1742,9 @@ class PassportReaderTab:
 
         styleN = ParagraphStyle(name="ComparisonNormal", fontSize=6,
                                 leading=7, wordWrap="CJK")
+        styleAddress = ParagraphStyle(name="ComparisonAddress", parent=styleN,
+                                      fontSize=5.5, leading=6.2,
+                                      splitLongWords=False)
         styleH = ParagraphStyle(name="ComparisonHeading", fontSize=6,
                                 leading=7, fontName="Helvetica-Bold",
                                 textColor=colors.white, wordWrap="CJK")
@@ -1752,6 +1756,33 @@ class PassportReaderTab:
         page_w, _ = landscape(A4)
         usable = page_w - 16 * mm
         fields = self._comparison_field_order() + ["old_passport", "file_no"]
+        # Reserve extra width for the address so it remains useful, then cap
+        # its rendered height independently of the full OCR string length.
+        base_widths = [24, 26, 18] + [14] * len(fields)
+        address_column_index = 3 + fields.index("address")
+        base_widths[address_column_index] = 36
+        base_widths[base_widths.index(max(base_widths))] = 40
+        scale = usable / sum(base_widths)
+        col_widths = [width * scale for width in base_widths]
+        address_width = col_widths[address_column_index]
+
+        def pdf_value(field, value):
+            value = str(value or "")
+            if field != "address" or not value:
+                return xml_escape(value).replace("\n", "<br/>")
+            # ReportLab's normal wrapping is unlimited. Explicitly wrap and
+            # truncate only the address cell so one bad OCR address cannot
+            # make the entire traveler row disproportionately tall.
+            chars_per_line = max(14, int(address_width / 3.0))
+            compact = re.sub(r"\s+", " ", value).strip()
+            lines = textwrap.wrap(compact, width=chars_per_line,
+                                  break_long_words=False,
+                                  break_on_hyphens=False) or [compact]
+            if len(lines) > 5:
+                lines = lines[:5]
+                lines[-1] = lines[-1].rstrip(" ,;:-") + " …"
+            return "<br/>".join(xml_escape(line) for line in lines)
+
         headers = ["Traveler", "Traveler folder", "Record"] + [
             f"{field.replace('_', ' ').title()} / "
             f"{self._traveler_form_label(field)}" if field in self._comparison_field_order()
@@ -1777,8 +1808,9 @@ class PassportReaderTab:
                 traveler_value = (str(values.get(field, ("", "", False))[1] or "")
                                   if field in self._comparison_field_order() else "")
                 comparison = comparisons.get(field)
-                ocr_row.append(Paragraph(xml_escape(ocr_value).replace("\n", "<br/>"), styleN))
-                traveler_row.append(Paragraph(xml_escape(traveler_value).replace("\n", "<br/>"), styleN))
+                cell_style = styleAddress if field == "address" else styleN
+                ocr_row.append(Paragraph(pdf_value(field, ocr_value), cell_style))
+                traveler_row.append(Paragraph(pdf_value(field, traveler_value), cell_style))
                 if comparison and not comparison["match"]:
                     mismatch_cells.extend([
                         (ocr_index, column_index),
@@ -1789,10 +1821,6 @@ class PassportReaderTab:
                 data.append([Paragraph("", styleN) for _ in headers])
         # Give long address fields more room while keeping every required
         # comparison column visible and fitting automatically on the page.
-        base_widths = [24, 26, 18] + [14] * len(fields)
-        base_widths[base_widths.index(max(base_widths))] = 30
-        scale = usable / sum(base_widths)
-        col_widths = [width * scale for width in base_widths]
         table = LongTable(data, repeatRows=1, colWidths=col_widths)
         commands = [
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
