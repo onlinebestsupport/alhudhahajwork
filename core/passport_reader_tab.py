@@ -863,10 +863,13 @@ class PassportReaderTab:
             row["review_reason"] = f"{existing}; {note}" if existing else note
 
     def _unlabeled_back_name_candidates(self, text, traveler_name=""):
-        """Find separated name-like lines when OCR drops every back-page label."""
-        traveler_tokens = {
-            token.upper() for token in re.findall(r"[A-Za-z]+", traveler_name or "")
-        }
+        """Find separated name-like lines when OCR drops back-page labels.
+
+        The first family value can legitimately equal the passport holder's
+        surname (for example, Father/Legal Guardian = MEERA SAHIB). Do not
+        discard that value merely because it also occurs on Page 1; doing so
+        shifts Mother and Spouse into the wrong columns.
+        """
         excluded = re.compile(
             r"(?:emigration|check|required|address|passport|file|pin|india|"
             r"tamil|nadu|street|road|nagar|chennai|old|name|father|mother|"
@@ -889,8 +892,6 @@ class PassportReaderTab:
             if excluded.search(line) or re.search(r"\d", line):
                 continue
             normalized = " ".join(words).upper()
-            if set(words).issubset(traveler_tokens):
-                continue
             if normalized in seen or len(normalized) < 5:
                 continue
             seen.add(normalized)
