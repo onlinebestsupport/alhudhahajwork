@@ -19,7 +19,7 @@ import flet as ft
 from core.helpers import send_file_to_user
 from core.passport_reader import (
     scan_travelers, read_folder, discover_files_in_folder,
-    strip_mrz_text,
+    strip_mrz_text, cleanup_passport_folder,
 )
 from core.runtime_logging import log_event, log_exception
 
@@ -178,6 +178,78 @@ class PassportReaderTab:
             self.local_status.update()
         except Exception:
             pass
+
+    def _source_files(self, row):
+        """Return existing scanned files represented by a result row."""
+        values = str(row.get("source_files") or row.get("source_file") or "")
+        files = []
+        for raw in values.splitlines():
+            candidate = str(raw or "").strip()
+            if not candidate or candidate in files:
+                continue
+            try:
+                path = Path(candidate).resolve()
+                data_root = Path(self.db.data_dir).resolve()
+                path.relative_to(data_root)
+                supported = {".pdf", ".jpg", ".jpeg", ".png"}
+                if path.is_file() and path.suffix.lower() in supported:
+                    files.append(str(path))
+                elif path.is_dir():
+                    for nested in sorted(path.rglob("*")):
+                        if (nested.is_file()
+                                and nested.suffix.lower() in supported
+                                and str(nested) not in files):
+                            files.append(str(nested))
+            except (OSError, ValueError):
+                continue
+        return files
+
+    def _open_source_file(self, path):
+        """Serve one scanned passport file through the authenticated download helper."""
+        try:
+            path = Path(str(path)).resolve()
+            data_root = Path(self.db.data_dir).resolve()
+            path.relative_to(data_root)
+            if not path.is_file():
+                raise FileNotFoundError(str(path))
+            log_event("PASSPORT_READER", "SOURCE_FILE_OPEN_START", db=self.db,
+                      path=str(path))
+            url = send_file_to_user(self.page, str(path),
+                                    f"Passport scan — {path.name}")
+            if url:
+                self.page.launch_url(url)
+                log_event("PASSPORT_READER", "SOURCE_FILE_OPEN_QUEUED",
+                          db=self.db, path=str(path))
+            else:
+                log_event("PASSPORT_READER", "SOURCE_FILE_OPEN_FAILED",
+                          level="ERROR", db=self.db, path=str(path),
+                          reason="serve_failed")
+        except Exception as ex:
+            log_exception("PASSPORT_READER", "SOURCE_FILE_OPEN_FAILED", ex,
+                          db=self.db, path=str(path))
+
+    def _source_file_controls(self, row):
+        files = self._source_files(row)
+        if not files:
+            return ft.Text("No readable passport file link found for this result.",
+                           size=10, color="#92400e")
+        buttons = []
+        for path in files[:20]:
+            filename = Path(path).name
+            buttons.append(ft.TextButton(
+                content=ft.Text(f"Open scanned passport: {filename}",
+                                size=10, color="#1d4ed8"),
+                on_click=lambda e, source=path:
+                    self._open_source_file(source)))
+        if len(files) > 20:
+            buttons.append(ft.Text(
+                f"… and {len(files) - 20} more files", size=10,
+                color="#64748b"))
+        return ft.Column([
+            ft.Text("Scanned passport files — click to verify the original:",
+                    size=10, weight=ft.FontWeight.BOLD, color="#334155"),
+            *buttons,
+        ], spacing=0)
 
     def _register_picker(self):
         """Register the picker for Flet desktop and browser clients."""
@@ -539,10 +611,55 @@ class PassportReaderTab:
                 saved.append(target)
             if not saved:
                 raise RuntimeError("The browser returned no readable file bytes")
-            self.local_folder_path.value = str(batch)
-            self.local_status.value = (
-                f"Uploaded {len(saved)} file(s) to durable storage. "
-                "Click Read Folder to start OCR.")
+
+            # When a traveler is explicitly selected, make this device scan
+            # the canonical replacement passport.  With no selection, retain
+            # the independent local/mixed-file workflow above.
+            selected_id = str(self.traveler_dropdown.value or "").strip()
+            selected = self._traveler_by_id.get(selected_id)
+            if selected_id and selected:
+                safe_id = "".join(c for c in selected_id
+                                  if c.isalnum() or c in "-_")
+                if not safe_id:
+                    raise ValueError("Selected traveler ID is invalid")
+                canonical_dir = (Path(self.db.data_dir) / "documents" /
+                                 safe_id / "passports")
+                canonical_dir.mkdir(parents=True, exist_ok=True)
+                canonical_files = []
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                for index, source in enumerate(saved, start=1):
+                    destination = canonical_dir / (
+                        f"passport_scan_{stamp}_{index}{source.suffix.lower()}")
+                    destination.write_bytes(source.read_bytes())
+                    canonical_files.append(destination)
+                rel = (f"documents/{safe_id}/passports/"
+                       f"{canonical_files[0].name}")
+                if not self.db.update_traveler_document_path(
+                        selected_id, "passport_scan", rel):
+                    raise RuntimeError("Traveler passport reference update failed")
+                deleted, delete_failures = cleanup_passport_folder(
+                    self.db.data_dir, selected_id, keep_paths=canonical_files)
+                log_event(
+                    "PASSPORT_READER", "DEVICE_SCAN_REPLACEMENT_COMPLETE",
+                    db=self.db, traveler_id=selected_id,
+                    new_file_count=len(canonical_files), deleted_count=deleted,
+                    delete_error_count=len(delete_failures),
+                    files=[str(path) for path in canonical_files])
+                if delete_failures:
+                    log_event("PASSPORT_READER",
+                              "DEVICE_SCAN_REPLACEMENT_DELETE_FAILED",
+                              level="ERROR", db=self.db,
+                              traveler_id=selected_id,
+                              failures=delete_failures)
+                self.local_folder_path.value = str(canonical_dir)
+                self.local_status.value = (
+                    f"Replaced {len(canonical_files)} canonical passport page(s) "
+                    f"for traveler {selected_id}. Click Read Folder to OCR.")
+            else:
+                self.local_folder_path.value = str(batch)
+                self.local_status.value = (
+                    f"Uploaded {len(saved)} file(s) to durable storage. "
+                    "Click Read Folder to start OCR.")
             self._local_status_update()
             log_event("PASSPORT_READER", "DEVICE_FILES_SAVED", db=self.db,
                       folder=str(batch), file_count=len(saved),
@@ -573,43 +690,7 @@ class PassportReaderTab:
                     self.local_status.value = "No files selected."
                     self._local_status_update()
                     return
-                batch = (Path(self.db.data_dir) / "uploads" /
-                         "passport_reader" /
-                         (datetime.now().strftime("%Y%m%d_%H%M%S_") +
-                          uuid.uuid4().hex[:8]))
-                batch.mkdir(parents=True, exist_ok=True)
-                saved = []
-                for item in files:
-                    name = Path(str(getattr(item, "name", "passport"))).name
-                    if Path(name).suffix.lower() not in {".pdf", ".jpg", ".jpeg", ".png"}:
-                        continue
-                    data = getattr(item, "bytes", None)
-                    if not (isinstance(data, bytes) and data):
-                        file_id = getattr(item, "id", None)
-                        getter = getattr(self.file_picker, "get_file_bytes", None)
-                        if file_id is not None and getter:
-                            data = getter(file_id)
-                            if hasattr(data, "__await__"):
-                                data = await data
-                    src_path = getattr(item, "path", None)
-                    target = batch / name
-                    if isinstance(data, bytes) and data:
-                        target.write_bytes(data)
-                    elif isinstance(src_path, str) and Path(src_path).is_file():
-                        target.write_bytes(Path(src_path).read_bytes())
-                    else:
-                        continue
-                    saved.append(target)
-                if not saved:
-                    raise RuntimeError("The browser did not return readable file bytes")
-                self.local_folder_path.value = str(batch)
-                self.local_status.value = (
-                    f"Uploaded {len(saved)} file(s) to {batch}. "
-                    "Click Read Folder to start OCR.")
-                self._local_status_update()
-                log_event("PASSPORT_READER", "DEVICE_FILES_SAVED", db=self.db,
-                          folder=str(batch), file_count=len(saved),
-                          files=[p.name for p in saved])
+                await self._save_device_files(files)
             except Exception as ex:
                 traceback.print_exc()
                 log_exception("PASSPORT_READER", "DEVICE_FILE_PICKER_FAILED", ex,
@@ -1311,6 +1392,10 @@ class PassportReaderTab:
                 label, display_value, comparisons.get(key)))
         details.insert(0, ft.Text(status or "UNKNOWN", size=13,
                                   weight=ft.FontWeight.BOLD, color=color))
+        details.insert(1, ft.Container(
+            content=self._source_file_controls(row),
+            padding=ft.padding.only(left=4, right=4, top=2, bottom=2),
+            bgcolor="#eff6ff", border_radius=5))
         return ft.Container(content=ft.Column(details, spacing=4),
                             bgcolor="#f8fafc",
                             border=ft.Border.all(1, "#cbd5e1"),

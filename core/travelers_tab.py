@@ -58,6 +58,7 @@ import pandas as pd
 
 from core.helpers import (get_app_base_path, send_file_to_user,
                           responsive_dialog_size)
+from core.passport_reader import cleanup_passport_folder
 try:
     from core.runtime_logging import log_event, log_exception
 except ImportError:
@@ -1849,6 +1850,24 @@ class TravelerDialog:
             dest = dest_dir / fname
             with open(dest, "wb") as fh:
                 fh.write(data)
+
+            if self._current_doc_key == "passport_scan" and self.is_edit:
+                deleted, delete_failures = cleanup_passport_folder(
+                    getattr(self.db, "data_dir", _document_roots(self.db)[0].parent),
+                    folder_name, keep_path=dest)
+                delete_errors = len(delete_failures)
+                if log_event is not None:
+                    for old_path, error in delete_failures:
+                        log_event(
+                            "TRAVELERS", "PASSPORT_REPLACEMENT_DELETE_FAILED",
+                            level="ERROR", db=self.db,
+                            traveler_id=str(folder_name), path=old_path,
+                            error=error)
+                    log_event(
+                        "TRAVELERS", "PASSPORT_REPLACEMENT_COMPLETE",
+                        level="ERROR" if delete_errors else "INFO", db=self.db,
+                        traveler_id=str(folder_name), new_path=str(dest),
+                        deleted_count=deleted, delete_error_count=delete_errors)
 
             if log_event is not None:
                 log_event("TRAVELERS", "DOCUMENT_PICKER_SAVED", db=self.db,

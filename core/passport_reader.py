@@ -13,6 +13,36 @@ from core.helpers import get_app_base_path
 from core.runtime_logging import log_event, log_exception
 
 _EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png"}
+
+
+def cleanup_passport_folder(data_dir, traveler_id, keep_path=None,
+                            keep_paths=None):
+    """Delete prior supported passport scans for exactly one traveler."""
+    safe_id = "".join(c for c in str(traveler_id or "")
+                      if c.isalnum() or c in "-_")
+    if not safe_id:
+        raise ValueError("Invalid traveler id")
+    documents_root = Path(data_dir).resolve() / "documents"
+    passport_dir = (documents_root / safe_id / "passports").resolve()
+    passport_dir.relative_to(documents_root.resolve())
+    keep = {Path(path).resolve() for path in (keep_paths or [])}
+    if keep_path:
+        keep.add(Path(keep_path).resolve())
+    deleted = 0
+    errors = []
+    for path in (passport_dir.rglob("*") if passport_dir.exists() else []):
+        if not path.is_file() or path.suffix.lower() not in _EXTENSIONS:
+            continue
+        if path.resolve() in keep:
+            continue
+        try:
+            path.unlink()
+            deleted += 1
+        except Exception as ex:
+            errors.append((str(path), str(ex)))
+    return deleted, errors
+
+
 _MRZ_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ<"
 _WEIGHT = (7, 3, 1)
 

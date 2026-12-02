@@ -33,6 +33,7 @@ from core.database import HajDatabase
 from core.login_view import LoginView
 from core.main_window import MainWindowView
 from core.runtime_logging import log_event, APP_BUILD_ID
+from core.passport_reader import cleanup_passport_folder
 
 # ---- Security module ----
 try:
@@ -1555,6 +1556,9 @@ def _build_app() -> FastAPI:
             target.write_bytes(data)
         except Exception:
             traceback.print_exc()
+            log_event("TRAVELER_DOCUMENTS", "PASSPORT_REPLACEMENT_SAVE_FAILED",
+                      level="ERROR", db=AppState.db, traveler_id=safe_folder,
+                      document=doc_key)
             raise HTTPException(status_code=500,
                                 detail="Failed to save file")
 
@@ -1579,6 +1583,34 @@ def _build_app() -> FastAPI:
                 raise HTTPException(
                     status_code=500,
                     detail="Traveler document reference could not be saved")
+
+            # Passport uploads replace the selected traveler's prior scans.
+            # Cleanup runs only after the new file and reference are safe.
+            if doc_key == "passport_scan":
+                deleted = 0
+                delete_errors = 0
+                try:
+                    deleted, delete_failures = cleanup_passport_folder(
+                        getattr(AppState.db, "data_dir", documents_root.parent),
+                        safe_folder, keep_path=target)
+                    delete_errors = len(delete_failures)
+                    for old_path, error in delete_failures:
+                        log_event(
+                            "TRAVELER_DOCUMENTS",
+                            "PASSPORT_REPLACEMENT_DELETE_FAILED",
+                            level="ERROR", db=AppState.db,
+                            traveler_id=safe_folder, path=old_path,
+                            error=error)
+                    log_event(
+                        "TRAVELER_DOCUMENTS", "PASSPORT_REPLACEMENT_COMPLETE",
+                        level="ERROR" if delete_errors else "INFO", db=AppState.db,
+                        traveler_id=safe_folder, new_path=rel,
+                        deleted_count=deleted, delete_error_count=delete_errors)
+                except Exception as cleanup_ex:
+                    log_event("TRAVELER_DOCUMENTS",
+                              "PASSPORT_REPLACEMENT_CLEANUP_FAILED",
+                              level="ERROR", db=AppState.db,
+                              traveler_id=safe_folder, error=str(cleanup_ex))
 
         return {
             "success": True,
