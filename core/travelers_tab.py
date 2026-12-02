@@ -1433,9 +1433,11 @@ class TravelerDialog:
 
             btn_upload = ft.PopupMenuButton(
                 icon=ft.Icons.UPLOAD_FILE,
-                icon_color="#ffffff",
+                # White-on-light was effectively invisible in iOS Safari.
+                # Use the same blue contrast language as the section tabs.
+                icon_color="#1d4ed8",
                 tooltip="Upload document",
-                bgcolor="#16a085",
+                bgcolor="#dbeafe",
                 items=[
                     ft.PopupMenuItem(
                         content=ft.Text("📎 Select from device"),
