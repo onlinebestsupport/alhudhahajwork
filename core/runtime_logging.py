@@ -20,7 +20,7 @@ from pathlib import Path
 
 
 # [1.1] Build fingerprint — lets Railway logs prove which source is running
-APP_BUILD_ID = "2026-12-02-passport-metadata-labels-v25"
+APP_BUILD_ID = "2026-12-02-passport-metadata-white-mismatch-v26"
 
 
 # [1.2] _safe — convert diagnostic values without exposing secrets

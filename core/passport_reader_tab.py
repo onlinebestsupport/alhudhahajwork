@@ -1078,6 +1078,32 @@ class PassportReaderTab:
                 log_event("PASSPORT_READER", "BACK_METADATA_SKIPPED", db=self.db,
                           field="file_no", reason="label_or_value_not_found")
 
+            # Some Indian passport back-page OCR drops the final labels but
+            # keeps the two metadata values on the last lines. Restrict this
+            # fallback to the final six non-empty lines and never search the
+            # full page, so address and MRZ text cannot become metadata.
+            tail_lines = metadata_lines[-6:]
+            tail_text = "\n".join(tail_lines)
+            if not data["old_passport"]:
+                tail_old = re.search(r"\b([A-Z]\s?\d{7})\b", tail_text,
+                                     re.IGNORECASE)
+                if tail_old:
+                    data["old_passport"] = re.sub(
+                        r"\s+", "", tail_old.group(1)).upper()
+                    log_event("PASSPORT_READER", "BACK_METADATA_FALLBACK",
+                              db=self.db, field="old_passport", source="last_lines")
+            if not data["file_no"]:
+                tail_file_pattern = re.compile(
+                    r"\b([A-Z]{1,4}\s?\d{6,})\b", re.IGNORECASE)
+                for tail_file in tail_file_pattern.finditer(tail_text):
+                    candidate = re.sub(r"\s+", "", tail_file.group(1)).upper()
+                    if candidate == data["old_passport"]:
+                        continue
+                    data["file_no"] = candidate
+                    log_event("PASSPORT_READER", "BACK_METADATA_FALLBACK",
+                              db=self.db, field="file_no", source="last_lines")
+                    break
+
         return data
 
     def _comparison_traveler(self, row):
@@ -1777,6 +1803,11 @@ class PassportReaderTab:
         styleAddress = ParagraphStyle(name="ComparisonAddress", parent=styleN,
                                       fontSize=5.5, leading=6.2,
                                       splitLongWords=False)
+        styleMismatch = ParagraphStyle(name="ComparisonMismatch", parent=styleN,
+                                       textColor=colors.white)
+        styleAddressMismatch = ParagraphStyle(
+            name="ComparisonAddressMismatch", parent=styleAddress,
+            textColor=colors.white)
         styleH = ParagraphStyle(name="ComparisonHeading", fontSize=6,
                                 leading=7, fontName="Helvetica-Bold",
                                 textColor=colors.white, wordWrap="CJK")
@@ -1840,7 +1871,11 @@ class PassportReaderTab:
                 traveler_value = (str(values.get(field, ("", "", False))[1] or "")
                                   if field in self._comparison_field_order() else "")
                 comparison = comparisons.get(field)
-                cell_style = styleAddress if field == "address" else styleN
+                if comparison and not comparison["match"]:
+                    cell_style = (styleAddressMismatch if field == "address"
+                                  else styleMismatch)
+                else:
+                    cell_style = styleAddress if field == "address" else styleN
                 ocr_row.append(Paragraph(pdf_value(field, ocr_value), cell_style))
                 traveler_row.append(Paragraph(pdf_value(field, traveler_value), cell_style))
                 if comparison and not comparison["match"]:
