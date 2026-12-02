@@ -929,6 +929,7 @@ class PassportReaderTab:
             "expiry": row.get("passport_expiry") or "",
             "mrz": row.get("mrz_raw") or "",
             "barcode": row.get("passport_no") or "",
+            "emigration_check": "",
             "father": "",
             "mother": "",
             "spouse": "",
@@ -1000,6 +1001,34 @@ class PassportReaderTab:
             data["mrz"] = f"P<{data['code']}{surname_mrz}<<{given_mrz}<<<<<<<<<<<<<<<<<<{data['passport_no']}<0{data['code']}{dob_mrz}{data['sex']}{exp_mrz}..."
 
         if back:
+            # Indian passport back pages place this mandatory English notice
+            # above the family fields. Keep it as a normalized value rather
+            # than allowing OCR fragments to disappear into raw diagnostics.
+            back_flat = re.sub(r"\s+", " ", back).strip()
+            if re.search(r"emigration\s+check\s+required", back_flat,
+                         re.IGNORECASE):
+                data["emigration_check"] = "EMIGRATION CHECK REQUIRED"
+                log_event("PASSPORT_READER", "EMIGRATION_CHECK_EXTRACTED",
+                          db=self.db, value=data["emigration_check"])
+            else:
+                row["review_required"] = True
+                data["status"] = "REVIEW"
+                self._append_review_reason(
+                    row, "English EMIGRATION CHECK REQUIRED notice not detected")
+                log_event("PASSPORT_READER", "EMIGRATION_CHECK_NOT_DETECTED",
+                          level="ERROR", db=self.db, review_required=True)
+
+            # The barcode caption normally repeats the passport number. OCR
+            # can insert spaces, so use the MRZ passport number as the safe
+            # fallback and record whether a barcode-like token was visible.
+            barcode_match = re.search(r"\b[A-Z]{1,3}\d{6,9}\b", back_flat,
+                                      re.IGNORECASE)
+            if barcode_match:
+                data["barcode"] = re.sub(r"\s+", "", barcode_match.group(0)).upper()
+            log_event("PASSPORT_READER", "BARCODE_EVIDENCE",
+                      db=self.db, found=bool(barcode_match),
+                      value=data["barcode"])
+
             data["father"] = self._extract_back_field(
                 r"(?:name\s+of\s+father(?:\s*/?\s*legal\s+guardian)?|"
                 r"name\s+of\s+fath(?:er|e)?|"
@@ -1065,6 +1094,7 @@ class PassportReaderTab:
                               review_required=True)
             log_event("PASSPORT_READER", "BACK_PAGE_FIELDS_EXTRACTED", db=self.db,
                       father_found=bool(data["father"]),
+                      father_label="Name of Father / Legal Guardian",
                       mother_found=bool(data["mother"]),
                       spouse_found=bool(data["spouse"]))
 
@@ -1368,8 +1398,9 @@ class PassportReaderTab:
             ("date_of_issue", "Date of Issue", data["date_of_issue"]),
             ("expiry", "Date of Expiry", data["expiry"]),
             ("mrz", "MRZ", data["mrz"]),
-            ("barcode", "Barcode", data["barcode"]),
-            ("father", "Father", data["father"]),
+            ("barcode", "Barcode / Passport No.", data["barcode"]),
+            ("emigration_check", "Emigration Check", data["emigration_check"]),
+            ("father", "Name of Father / Legal Guardian", data["father"]),
             ("mother", "Mother", data["mother"]),
             ("spouse", "Spouse", data["spouse"]),
             ("address", "Address", data["address"]),
@@ -1734,7 +1765,8 @@ class PassportReaderTab:
 
     def _export_columns(self):
         """Stable, labeled columns shared by CSV, Excel, and PDF exports."""
-        fields = self._comparison_field_order() + ["old_passport", "file_no"]
+        fields = (self._comparison_field_order() +
+                  ["barcode", "emigration_check", "old_passport", "file_no"])
         columns = [
             ("traveler", "Traveler"),
             ("traveler_folder", "Traveler folder"),
@@ -1761,7 +1793,8 @@ class PassportReaderTab:
         data = self._get_all_fields(row)
         comparisons = self._build_comparisons(row, data)
         values = self._comparison_values(row, data)
-        fields = self._comparison_field_order() + ["old_passport", "file_no"]
+        fields = (self._comparison_field_order() +
+                  ["barcode", "emigration_check", "old_passport", "file_no"])
         mismatch = [field for field, item in comparisons.items()
                     if not item.get("match")]
         base = {
@@ -1903,7 +1936,8 @@ class PassportReaderTab:
                                 topMargin=8 * mm, bottomMargin=8 * mm)
         page_w, _ = landscape(A4)
         usable = page_w - 16 * mm
-        fields = self._comparison_field_order() + ["old_passport", "file_no"]
+        fields = (self._comparison_field_order() +
+                  ["barcode", "emigration_check", "old_passport", "file_no"])
         # Reserve extra width for the address so it remains useful, then cap
         # its rendered height independently of the full OCR string length.
         base_widths = [24, 26, 18] + [14] * len(fields)
