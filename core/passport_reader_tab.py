@@ -1394,7 +1394,7 @@ class PassportReaderTab:
                                   weight=ft.FontWeight.BOLD, color=color))
         details.insert(1, ft.Container(
             content=self._source_file_controls(row),
-            padding=ft.padding.only(left=4, right=4, top=2, bottom=2),
+            padding=ft.Padding.symmetric(horizontal=4, vertical=2),
             bgcolor="#eff6ff", border_radius=5))
         return ft.Container(content=ft.Column(details, spacing=4),
                             bgcolor="#f8fafc",
