@@ -818,14 +818,29 @@ class PassportReaderTab:
                  for line in str(text or "").splitlines()]
         lines = [line for line in lines if line]
         start = None
+        labeled = False
         for index, line in enumerate(lines):
             if re.search(r"\baddress\b", line, re.IGNORECASE):
                 start = index
+                labeled = True
                 break
         if start is None:
-            return ""
-        remainder = re.sub(r"^.*?\baddress\b\s*[:;,-]*\s*", "",
-                           lines[start], flags=re.IGNORECASE).strip()
+            address_markers = re.compile(
+                r"\b(?:street|st|road|rd|nagar|dharga|colony|layout|"
+                r"triplicane|chennai|pin)\b", re.IGNORECASE)
+            for index, line in enumerate(lines):
+                if re.search(r"\d", line) and address_markers.search(line):
+                    start = index
+                    break
+            if start is None:
+                log_event("PASSPORT_READER", "BACK_ADDRESS_SKIPPED", db=self.db,
+                          reason="label_and_bounded_fallback_not_found")
+                return ""
+            log_event("PASSPORT_READER", "BACK_ADDRESS_FALLBACK", db=self.db,
+                      source_line=start + 1, reason="address_label_not_detected")
+        remainder = (re.sub(r"^.*?\baddress\b\s*[:;,-]*\s*", "",
+                            lines[start], flags=re.IGNORECASE).strip()
+                     if labeled else lines[start])
         address_lines = ([remainder] if remainder else [])
         for line in lines[start + 1:]:
             if re.search(r"old\s+passport|file\s+no|file\s+number",
@@ -1222,7 +1237,8 @@ class PassportReaderTab:
         traveler_id = str(row.get("traveler_id", "") or "").strip()
         return self._traveler_by_id.get(traveler_id)
 
-    def _compare_text(self, ocr_value, traveler_value, date=False):
+    def _compare_text(self, ocr_value, traveler_value, date=False,
+                      address=False):
         """Return a conservative comparison result without auto-correcting OCR."""
         ocr = re.sub(r"\s+", " ", str(ocr_value or "")).strip()
         expected = re.sub(r"\s+", " ", str(traveler_value or "")).strip()
@@ -1233,6 +1249,12 @@ class PassportReaderTab:
                 parts = re.findall(r"\d+", value)
                 return "".join(parts) if len(parts) == 3 else value.upper()
             return canonical(ocr) == canonical(expected)
+        if address:
+            # Passport OCR commonly returns ``PIN:600005`` while the form
+            # stores ``- 600005``. The PIN label is formatting, not data.
+            ocr = re.sub(r"\bPIN\s*[:.]?", "", ocr, flags=re.IGNORECASE)
+            expected = re.sub(r"\bPIN\s*[:.]?", "", expected,
+                              flags=re.IGNORECASE)
         left = re.sub(r"[^A-Z0-9]", "", ocr.upper())
         right = re.sub(r"[^A-Z0-9]", "", expected.upper())
         return bool(left and right and left == right)
@@ -1245,6 +1267,9 @@ class PassportReaderTab:
         gender = str(traveler.get("gender") or "").strip().upper()
         gender_code = {"MALE": "M", "FEMALE": "F", "OTHER": "X"}.get(
             gender, gender)
+        traveler_address = (traveler.get("passport_address") or
+                            traveler.get("mailing_address") or
+                            traveler.get("address") or "")
         return {
             "passport_no": (data.get("passport_no"),
                             traveler.get("passport_no"), False),
@@ -1266,8 +1291,7 @@ class PassportReaderTab:
             "father": (data.get("father"), traveler.get("father_name"), False),
             "mother": (data.get("mother"), traveler.get("mother_name"), False),
             "spouse": (data.get("spouse"), traveler.get("spouse_name"), False),
-            "address": (data.get("address"),
-                        traveler.get("passport_address"), False),
+            "address": (data.get("address"), traveler_address, False),
         }
 
     def _traveler_form_label(self, field):
@@ -1292,7 +1316,8 @@ class PassportReaderTab:
         comparisons = {}
         for field, (ocr, expected, date) in self._comparison_values(
                 row, data).items():
-            match = self._compare_text(ocr, expected, date=date)
+            match = self._compare_text(ocr, expected, date=date,
+                                       address=(field == "address"))
             if match is None:
                 continue
             comparisons[field] = {
