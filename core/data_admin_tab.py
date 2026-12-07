@@ -1175,16 +1175,46 @@ class DataAdminTab:
             try:
                 async def _pick():
                     try:
-                        files = await self.file_picker.pick_files(
-                            allow_multiple=False, with_data=True)
+                        # On Flet web, opening the native chooser briefly blurs
+                        # the page. The default blur cancellation can abort
+                        # the browser transfer with "TypeError: Failed to
+                        # fetch" before _do_upload() is ever reached.
+                        try:
+                            files = await self.file_picker.pick_files(
+                                allow_multiple=False,
+                                allowed_extensions=["csv"],
+                                with_data=True,
+                                cancel_upload_on_window_blur=False)
+                        except TypeError as first_error:
+                            # Flet 1.0.x does not expose the newer blur flag.
+                            log_event(
+                                "DATA_ADMIN", "CSV_PICKER_COMPAT_RETRY",
+                                level="WARN", db=self.db,
+                                target_name=name, error=str(first_error))
+                            files = await self.file_picker.pick_files(
+                                allow_multiple=False,
+                                allowed_extensions=["csv"],
+                                with_data=True)
                         if files:
                             self._do_upload(files[0])
+                        else:
+                            log_event(
+                                "DATA_ADMIN", "CSV_PICKER_CANCELLED",
+                                db=self.db, target_name=name)
                     except Exception as ex:
-                        print(f"[DATA-ADMIN] picker error: {ex}")
+                        log_exception(
+                            "DATA_ADMIN", "CSV_PICKER_FAILED", ex,
+                            db=self.db, target_name=name,
+                            stage="browser_file_picker")
+                        self._snack(
+                            f"❌ CSV chooser failed: {ex}",
+                            ft.Colors.RED_500)
 
                 self.page_ref.run_task(_pick)
             except Exception as ex:
-                print(f"[DATA-ADMIN] run_task failed: {ex}")
+                log_exception(
+                    "DATA_ADMIN", "CSV_PICKER_QUEUE_FAILED", ex,
+                    db=self.db, target_name=name)
                 self._snack(f"⚠️ File picker error: {ex}",
                             ft.Colors.RED_500)
 
