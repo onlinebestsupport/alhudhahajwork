@@ -11,6 +11,7 @@
 # §1  MODULE HEADER & IMPORTS
 # =================================================================================
 
+import hashlib
 import io
 import os
 import shutil
@@ -92,6 +93,11 @@ def _human_size(n):
     if n < 1024 * 1024 * 1024:
         return f"{n/(1024*1024):.2f} MB"
     return f"{n/(1024*1024*1024):.2f} GB"
+
+
+def _sha256_bytes(data):
+    """Return a short content fingerprint safe for runtime diagnostics."""
+    return hashlib.sha256(data).hexdigest()
 
 
 # ---------------------------------------------------------------------------------
@@ -488,6 +494,8 @@ class DataAdminTab:
     # §3.8  refresh — scan CSVs + documents
     # =============================================================================
     def refresh(self, e=None):
+        log_event("DATA_ADMIN", "CSV_REFRESH_START", db=self.db,
+                  data_dir=str(self.data_dir))
         try:
             # ---- CSVs ----
             self.cards_container.controls.clear()
@@ -513,7 +521,10 @@ class DataAdminTab:
                             csv_file.name, row_count, size,
                             col_names, mtime))
                 except Exception as ex:
-                    print(f"[DATA-ADMIN] cannot read {csv_file}: {ex}")
+                    log_exception(
+                        "DATA_ADMIN", "CSV_REFRESH_FILE_FAILED", ex,
+                        db=self.db, csv_name=csv_file.name,
+                        csv_path=str(csv_file))
 
             backup_count = 0
             try:
@@ -542,9 +553,15 @@ class DataAdminTab:
                 ft.Colors.GREEN_700)
 
             self._safe_update()
+            log_event(
+                "DATA_ADMIN", "CSV_REFRESH_SUCCESS", db=self.db,
+                data_dir=str(self.data_dir), table_count=len(csvs),
+                total_rows=total_rows, total_size=total_size,
+                backup_count=backup_count)
         except Exception as ex:
-            print(f"[DATA-ADMIN] refresh error: {ex}")
-            traceback.print_exc()
+            log_exception(
+                "DATA_ADMIN", "CSV_REFRESH_FAILED", ex, db=self.db,
+                data_dir=str(self.data_dir))
             self._show_status(f"❌ Refresh failed: {ex}",
                               ft.Colors.RED_500)
 
@@ -1231,6 +1248,18 @@ class DataAdminTab:
             target_name=name, target_path=str(target),
             data_dir=str(self.data_dir), target_exists=target.exists())
         try:
+            old_fingerprint = None
+            content_changed = None
+            if target.exists():
+                try:
+                    old_frame = pd.read_csv(target)
+                    old_fingerprint = _sha256_bytes(
+                        old_frame.to_csv(index=False).encode("utf-8-sig"))
+                except Exception as old_error:
+                    log_exception(
+                        "DATA_ADMIN", "CSV_UPLOAD_OLD_FINGERPRINT_FAILED",
+                        old_error, db=self.db, target_name=name,
+                        target_path=str(target))
             data = getattr(file_obj, "bytes", None)
             fname = getattr(file_obj, "name", "upload.csv")
             if not data:
@@ -1251,7 +1280,8 @@ class DataAdminTab:
                 "DATA_ADMIN", "CSV_UPLOAD_PARSED", db=self.db,
                 source_name=fname, target_name=name,
                 target_path=str(target), byte_count=len(data),
-                row_count=len(new_df), columns=list(new_df.columns))
+                row_count=len(new_df), columns=list(new_df.columns),
+                source_fingerprint=_sha256_bytes(data))
 
             try:
                 old_df = pd.read_csv(target, nrows=0)
@@ -1269,11 +1299,17 @@ class DataAdminTab:
                         ft.Colors.RED_500)
                     return
                 new_df = new_df.reindex(columns=old_cols)
+                candidate_fingerprint = _sha256_bytes(
+                    new_df.to_csv(index=False).encode("utf-8-sig"))
+                content_changed = (old_fingerprint is None or
+                                   old_fingerprint != candidate_fingerprint)
                 log_event(
                     "DATA_ADMIN", "CSV_UPLOAD_VALIDATED", db=self.db,
                     source_name=fname, target_name=name,
                     target_path=str(target), expected_columns=old_cols,
-                    row_count=len(new_df))
+                    row_count=len(new_df),
+                    candidate_fingerprint=candidate_fingerprint,
+                    content_changed=content_changed)
             except Exception as e:
                 print(f"[DATA-ADMIN] column check skipped: {e}")
                 log_exception(
@@ -1342,9 +1378,11 @@ class DataAdminTab:
                 return
 
             self.refresh()
+            change_note = ("content changed" if content_changed
+                           else "content unchanged")
             self._snack(
                 f"✅ Replaced {name} with {len(new_df)} rows "
-                f"from {fname}",
+                f"from {fname} ({change_note})",
                 ft.Colors.GREEN_700)
         except Exception as ex:
             log_exception(

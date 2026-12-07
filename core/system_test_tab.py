@@ -36,6 +36,7 @@ import json
 import os
 import shutil
 import stat
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -186,8 +187,9 @@ class SystemTestTab:
             ("Financial precision", "database.py / invoices", self.check_financials),        # 14.05
             ("Payment and invoice status", "payments_tab.py / reports", self.check_statuses),# 14.06
             ("Document upload persistence", "main.py / database.py / security.py", self.check_document_upload_persistence), # 14.07
-            ("Tax configuration", "settings_manager.py", self.check_tax),                    # 14.08
-            ("Backup integrity & age", "backups_tab.py / database.py", self.check_backups),  # 14.09
+            ("CSV upload persistence", "data_admin_tab.py / database.py", self.check_csv_upload_persistence), # 14.08
+            ("Tax configuration", "settings_manager.py", self.check_tax),                    # 14.09
+            ("Backup integrity & age", "backups_tab.py / database.py", self.check_backups),  # 14.10
             # --- 15. System, Security & Environment ---
             ("Source syntax and functions", "all Python files", self.check_source),          # 15.01
             ("UI/button wiring", "Flet tabs and dialogs", self.check_ui_wiring),             # 15.02
@@ -1327,6 +1329,81 @@ class SystemTestTab:
         if missing:
             return self._fail("Document upload persistence check failed", "; ".join(missing), "main.py / database.py / security.py", "Deploy the corrected upload files and audit report")
         return self._ok("Document upload persistence", "Upload references use the locked database method, signature validation, and the audit report is present", "main.py / database.py / security.py")
+
+    # FUNC 14.08 — DATABASE & FINANCIAL TESTS: check_csv_upload_persistence()
+    def check_csv_upload_persistence(self):
+        """Exercise CSV upload behavior without touching production data."""
+        try:
+            import pandas as pd
+            from types import SimpleNamespace
+            from core.data_admin_tab import DataAdminTab
+
+            with tempfile.TemporaryDirectory(prefix="alhudha_csv_system_test_") as folder:
+                root = Path(folder)
+                target = root / "travelers.csv"
+                pd.DataFrame([{"id": "old-1", "name": "Before"}]).to_csv(
+                    target, index=False)
+
+                class TestDB:
+                    data_dir = root
+
+                    def __init__(self):
+                        self.travelers = pd.read_csv(target)
+
+                    def reload_all(self):
+                        self.travelers = pd.read_csv(target)
+
+                test_db = TestDB()
+                tab = DataAdminTab.__new__(DataAdminTab)
+                tab.data_dir = root
+                tab.db = test_db
+                tab._pending_upload_table = "travelers.csv"
+                tab._snack = lambda *args, **kwargs: None
+                tab.refresh = lambda *args, **kwargs: None
+
+                replacement = pd.DataFrame(
+                    [{"name": "After", "id": "new-2"}])
+                tab._do_upload(SimpleNamespace(
+                    name="system-test.csv",
+                    bytes=replacement.to_csv(index=False).encode("utf-8")))
+                changed = pd.read_csv(target)
+                if changed.iloc[0]["name"] != "After":
+                    return self._fail(
+                        "CSV upload did not replace content",
+                        "Temporary replacement was not visible on disk",
+                        "data_admin_tab.py", "Inspect CSV_UPLOAD_WRITTEN logs")
+                if test_db.travelers.iloc[0]["name"] != "After":
+                    return self._fail(
+                        "CSV reload did not update memory",
+                        "Temporary replacement was not visible after reload",
+                        "database.py", "Inspect CSV_UPLOAD_RELOAD_FAILED logs")
+                before_rejected = target.read_bytes()
+                tab._pending_upload_table = "travelers.csv"
+                invalid = pd.DataFrame([{"id": "bad"}])
+                tab._do_upload(SimpleNamespace(
+                    name="invalid-system-test.csv",
+                    bytes=invalid.to_csv(index=False).encode("utf-8")))
+                if target.read_bytes() != before_rejected:
+                    return self._fail(
+                        "Rejected CSV changed production target",
+                        "Missing-column test altered the temporary target",
+                        "data_admin_tab.py", "Inspect CSV_UPLOAD_REJECTED logs")
+                backups = list((root / "backups").glob(
+                    "travelers.csv.*.pre-upload.bak"))
+                if not backups:
+                    return self._fail(
+                        "CSV upload backup missing",
+                        "No pre-upload backup was created",
+                        "data_admin_tab.py", "Inspect CSV_UPLOAD_BACKUP_CREATED logs")
+                return self._ok(
+                    "CSV upload persistence",
+                    "Temporary replacement, reload, backup, and rejected-upload preservation passed; production data was not touched",
+                    "data_admin_tab.py / database.py")
+        except Exception as ex:
+            return self._fail(
+                "CSV upload regression test failed", str(ex),
+                "data_admin_tab.py / database.py",
+                "Inspect CSV_UPLOAD_FAILED and CSV_UPLOAD_RELOAD_FAILED logs")
 
     # FUNC 14.08 — DATABASE & FINANCIAL TESTS: check_tax()
     def check_tax(self):
