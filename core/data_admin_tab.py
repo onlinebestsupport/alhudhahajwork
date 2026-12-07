@@ -38,6 +38,14 @@ except ImportError:
                                **kwargs):
         return desktop_width, desktop_height
 
+try:
+    from core.runtime_logging import log_event, log_exception
+except ImportError:
+    def log_event(component, event, **kwargs):
+        return None
+    def log_exception(component, event, error, **kwargs):
+        print(f"[ERROR][{component}][{event}] {error}", flush=True)
+
 
 # §1.2 — Responsive breakpoint (px). Below this we stack the toolbar vertically.
 MOBILE_BREAKPOINT = 700
@@ -1216,6 +1224,12 @@ class DataAdminTab:
         name = self._pending_upload_table
         if not name:
             return
+        target = self.data_dir / name
+        log_event(
+            "DATA_ADMIN", "CSV_UPLOAD_START", db=self.db,
+            source_name=getattr(file_obj, "name", ""),
+            target_name=name, target_path=str(target),
+            data_dir=str(self.data_dir), target_exists=target.exists())
         try:
             data = getattr(file_obj, "bytes", None)
             fname = getattr(file_obj, "name", "upload.csv")
@@ -1225,11 +1239,19 @@ class DataAdminTab:
                     with open(src, "rb") as fh:
                         data = fh.read()
             if not data:
+                log_event(
+                    "DATA_ADMIN", "CSV_UPLOAD_REJECTED", level="WARN",
+                    db=self.db, source_name=fname, target_name=name,
+                    target_path=str(target), reason="empty_file")
                 self._snack("⚠️ Empty file", ft.Colors.RED_500)
                 return
 
             new_df = pd.read_csv(io.BytesIO(data))
-            target = self.data_dir / name
+            log_event(
+                "DATA_ADMIN", "CSV_UPLOAD_PARSED", db=self.db,
+                source_name=fname, target_name=name,
+                target_path=str(target), byte_count=len(data),
+                row_count=len(new_df), columns=list(new_df.columns))
 
             try:
                 old_df = pd.read_csv(target, nrows=0)
@@ -1237,31 +1259,87 @@ class DataAdminTab:
                 new_cols = list(new_df.columns)
                 missing = [c for c in old_cols if c not in new_cols]
                 if missing:
+                    log_event(
+                        "DATA_ADMIN", "CSV_UPLOAD_REJECTED", level="WARN",
+                        db=self.db, source_name=fname, target_name=name,
+                        target_path=str(target), reason="missing_columns",
+                        missing_columns=missing[:20], expected_columns=old_cols)
                     self._snack(
                         f"⚠️ Missing columns: {', '.join(missing[:5])}",
                         ft.Colors.RED_500)
                     return
                 new_df = new_df.reindex(columns=old_cols)
+                log_event(
+                    "DATA_ADMIN", "CSV_UPLOAD_VALIDATED", db=self.db,
+                    source_name=fname, target_name=name,
+                    target_path=str(target), expected_columns=old_cols,
+                    row_count=len(new_df))
             except Exception as e:
                 print(f"[DATA-ADMIN] column check skipped: {e}")
+                log_exception(
+                    "DATA_ADMIN", "CSV_UPLOAD_COLUMN_CHECK_FAILED", e,
+                    db=self.db, source_name=fname, target_name=name,
+                    target_path=str(target))
 
             backup_dir = self.data_dir / "backups"
             backup_dir.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            backup_path = backup_dir / f"{name}.{stamp}.pre-upload.bak"
             if target.exists():
-                shutil.copy2(
-                    target,
-                    backup_dir / f"{name}.{stamp}.pre-upload.bak")
+                shutil.copy2(target, backup_path)
+                log_event(
+                    "DATA_ADMIN", "CSV_UPLOAD_BACKUP_CREATED", db=self.db,
+                    source_name=fname, target_name=name,
+                    target_path=str(target), backup_path=str(backup_path),
+                    backup_size=backup_path.stat().st_size)
 
-            new_df.to_csv(target, index=False, encoding="utf-8-sig")
+            # Write beside the destination and atomically replace it. A browser
+            # upload or disk error must never leave the live CSV truncated.
+            temp_path = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                        mode="w", encoding="utf-8-sig", newline="",
+                        dir=str(target.parent), prefix=f".{name}.",
+                        suffix=".upload.tmp", delete=False) as handle:
+                    temp_path = Path(handle.name)
+                    new_df.to_csv(handle, index=False)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temp_path, target)
+            finally:
+                if temp_path is not None and temp_path.exists():
+                    temp_path.unlink()
+
+            log_event(
+                "DATA_ADMIN", "CSV_UPLOAD_WRITTEN", db=self.db,
+                source_name=fname, target_name=name,
+                target_path=str(target), byte_count=target.stat().st_size,
+                row_count=len(new_df), backup_path=str(backup_path)
+                if backup_path.exists() else None)
 
             try:
                 if hasattr(self.db, "reload_all"):
                     self.db.reload_all()
                 elif hasattr(self.db, "reload"):
                     self.db.reload()
-            except Exception:
-                pass
+                else:
+                    raise RuntimeError("Database has no CSV reload method")
+                loaded = getattr(self.db, name[:-4], None)
+                log_event(
+                    "DATA_ADMIN", "CSV_UPLOAD_RELOAD_SUCCESS", db=self.db,
+                    source_name=fname, target_name=name,
+                    target_path=str(target), row_count=len(new_df),
+                    in_memory_row_count=(len(loaded)
+                                         if loaded is not None else None))
+            except Exception as reload_error:
+                log_exception(
+                    "DATA_ADMIN", "CSV_UPLOAD_RELOAD_FAILED", reload_error,
+                    db=self.db, source_name=fname, target_name=name,
+                    target_path=str(target), row_count=len(new_df))
+                self._snack(
+                    f"⚠️ Saved {name}, but reload failed; check Railway logs",
+                    ft.Colors.ORANGE_700)
+                return
 
             self.refresh()
             self._snack(
@@ -1269,8 +1347,10 @@ class DataAdminTab:
                 f"from {fname}",
                 ft.Colors.GREEN_700)
         except Exception as ex:
-            print(f"[DATA-ADMIN] upload error: {ex}")
-            traceback.print_exc()
+            log_exception(
+                "DATA_ADMIN", "CSV_UPLOAD_FAILED", ex, db=self.db,
+                source_name=getattr(file_obj, "name", ""),
+                target_name=name, target_path=str(target))
             self._snack(f"❌ Upload failed: {ex}", ft.Colors.RED_500)
         finally:
             self._pending_upload_table = None
