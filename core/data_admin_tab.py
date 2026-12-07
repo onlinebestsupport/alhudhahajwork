@@ -503,6 +503,8 @@ class DataAdminTab:
             csvs = sorted(self.data_dir.glob("*.csv"))
             total_rows = 0
             total_size = 0
+            table_rows = {}
+            travelers_fingerprint = None
 
             for csv_file in csvs:
                 try:
@@ -515,6 +517,12 @@ class DataAdminTab:
                         csv_file.stat().st_mtime)
                     total_rows += row_count
                     total_size += size
+                    table_rows[csv_file.name] = row_count
+                    if csv_file.name == "travelers.csv":
+                        travelers_frame = pd.read_csv(csv_file)
+                        travelers_fingerprint = _sha256_bytes(
+                            travelers_frame.to_csv(index=False).encode(
+                                "utf-8-sig"))
 
                     self.cards_container.controls.append(
                         self._build_table_card(
@@ -557,7 +565,9 @@ class DataAdminTab:
                 "DATA_ADMIN", "CSV_REFRESH_SUCCESS", db=self.db,
                 data_dir=str(self.data_dir), table_count=len(csvs),
                 total_rows=total_rows, total_size=total_size,
-                backup_count=backup_count)
+                backup_count=backup_count, table_rows=table_rows,
+                travelers_row_count=table_rows.get("travelers.csv"),
+                travelers_fingerprint=travelers_fingerprint)
         except Exception as ex:
             log_exception(
                 "DATA_ADMIN", "CSV_REFRESH_FAILED", ex, db=self.db,
