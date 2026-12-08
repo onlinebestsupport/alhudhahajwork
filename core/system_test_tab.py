@@ -188,6 +188,7 @@ class SystemTestTab:
             ("Payment and invoice status", "payments_tab.py / reports", self.check_statuses),# 14.06
             ("Document upload persistence", "main.py / database.py / security.py", self.check_document_upload_persistence), # 14.07
             ("CSV upload persistence", "data_admin_tab.py / database.py", self.check_csv_upload_persistence), # 14.08
+            ("Browser CSV upload token", "data_admin_tab.py / main.py", self.check_csv_browser_token), # 14.09
             ("Tax configuration", "settings_manager.py", self.check_tax),                    # 14.09
             ("Backup integrity & age", "backups_tab.py / database.py", self.check_backups),  # 14.10
             # --- 15. System, Security & Environment ---
@@ -1404,6 +1405,47 @@ class SystemTestTab:
                 "CSV upload regression test failed", str(ex),
                 "data_admin_tab.py / database.py",
                 "Inspect CSV_UPLOAD_FAILED and CSV_UPLOAD_RELOAD_FAILED logs")
+
+    # FUNC 14.09 — DATABASE & FINANCIAL TESTS: check_csv_browser_token()
+    def check_csv_browser_token(self):
+        """Verify browser-upload grants are valid, short-lived, and one-time."""
+        try:
+            from core.data_admin_tab import (create_csv_upload_token,
+                                             consume_csv_upload_token,
+                                             peek_csv_upload_token)
+            token = create_csv_upload_token("travelers.csv", "system-test")
+            preview = peek_csv_upload_token(token)
+            if not preview or preview.get("target_name") != "travelers.csv":
+                return self._fail(
+                    "Browser CSV token preview failed",
+                    "A newly created token was not readable before upload",
+                    "data_admin_tab.py / main.py",
+                    "Inspect CSV_BROWSER_TOKEN_REJECTED logs")
+            consumed = consume_csv_upload_token(token)
+            if not consumed or consume_csv_upload_token(token) is not None:
+                return self._fail(
+                    "Browser CSV token is not one-time",
+                    "The upload authorization could be reused",
+                    "data_admin_tab.py / main.py",
+                    "Inspect token lifecycle implementation")
+            try:
+                create_csv_upload_token("../outside.csv", "system-test")
+                return self._fail(
+                    "Browser CSV token accepted unsafe target",
+                    "Path traversal target was not rejected",
+                    "data_admin_tab.py",
+                    "Keep upload target restricted to a CSV basename")
+            except ValueError:
+                pass
+            return self._ok(
+                "Browser CSV upload token",
+                "Token preview, one-time consumption, and unsafe-target rejection passed without touching production data",
+                "data_admin_tab.py / main.py")
+        except Exception as ex:
+            return self._fail(
+                "Browser CSV token test failed", str(ex),
+                "data_admin_tab.py / main.py",
+                "Inspect CSV_BROWSER_TOKEN_REJECTED and CSV_BROWSER_UPLOAD_FAILED logs")
 
     # FUNC 14.08 — DATABASE & FINANCIAL TESTS: check_tax()
     def check_tax(self):

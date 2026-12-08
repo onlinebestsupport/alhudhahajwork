@@ -14,11 +14,13 @@
 import hashlib
 import io
 import os
+import secrets
 import shutil
 import traceback
 import zipfile
 import asyncio
 import tempfile
+import time
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
@@ -53,6 +55,39 @@ MOBILE_BREAKPOINT = 700
 
 # §1.3 — Document location is derived from the database/cloud-aware data root.
 DOCUMENTS_ROOT = None
+_CSV_UPLOAD_TOKENS = {}
+
+
+def create_csv_upload_token(target_name, user_id=""):
+    """Create a short-lived one-time browser-upload token for a CSV target."""
+    safe_name = Path(str(target_name or "")).name
+    if safe_name != target_name or not safe_name.lower().endswith(".csv"):
+        raise ValueError("Invalid CSV target")
+    token = secrets.token_urlsafe(32)
+    _CSV_UPLOAD_TOKENS[token] = {
+        "target_name": safe_name,
+        "user_id": str(user_id or ""),
+        "expires_at": time.time() + 600,
+    }
+    return token
+
+
+def consume_csv_upload_token(token):
+    """Consume and return a valid one-time upload token payload."""
+    payload = _CSV_UPLOAD_TOKENS.pop(str(token or ""), None)
+    if not payload or payload["expires_at"] < time.time():
+        return None
+    return payload
+
+
+def peek_csv_upload_token(token):
+    """Read a valid upload token without consuming its one-time grant."""
+    payload = _CSV_UPLOAD_TOKENS.get(str(token or ""))
+    if not payload or payload["expires_at"] < time.time():
+        if payload:
+            _CSV_UPLOAD_TOKENS.pop(str(token or ""), None)
+        return None
+    return payload
 
 
 # =================================================================================
@@ -1183,49 +1218,19 @@ class DataAdminTab:
                 pass
             self._pending_upload_table = name
             try:
-                async def _pick():
-                    try:
-                        # On Flet web, opening the native chooser briefly blurs
-                        # the page. The default blur cancellation can abort
-                        # the browser transfer with "TypeError: Failed to
-                        # fetch" before _do_upload() is ever reached.
-                        try:
-                            files = await self.file_picker.pick_files(
-                                allow_multiple=False,
-                                allowed_extensions=["csv"],
-                                with_data=True,
-                                cancel_upload_on_window_blur=False)
-                        except TypeError as first_error:
-                            # Flet 1.0.x does not expose the newer blur flag.
-                            log_event(
-                                "DATA_ADMIN", "CSV_PICKER_COMPAT_RETRY",
-                                level="WARN", db=self.db,
-                                target_name=name, error=str(first_error))
-                            files = await self.file_picker.pick_files(
-                                allow_multiple=False,
-                                allowed_extensions=["csv"],
-                                with_data=True)
-                        if files:
-                            self._do_upload(files[0])
-                        else:
-                            log_event(
-                                "DATA_ADMIN", "CSV_PICKER_CANCELLED",
-                                db=self.db, target_name=name)
-                    except Exception as ex:
-                        log_exception(
-                            "DATA_ADMIN", "CSV_PICKER_FAILED", ex,
-                            db=self.db, target_name=name,
-                            stage="browser_file_picker")
-                        self._snack(
-                            f"❌ CSV chooser failed: {ex}",
-                            ft.Colors.RED_500)
-
-                self.page_ref.run_task(_pick)
+                token = create_csv_upload_token(
+                    name, self.current_user.get("id", ""))
+                url = (f"/data-admin-csv-upload?token="
+                       f"{urllib.parse.quote(token)}")
+                log_event(
+                    "DATA_ADMIN", "CSV_BROWSER_UPLOADER_OPENED",
+                    db=self.db, target_name=name)
+                self.page_ref.launch_url(url)
             except Exception as ex:
                 log_exception(
-                    "DATA_ADMIN", "CSV_PICKER_QUEUE_FAILED", ex,
+                    "DATA_ADMIN", "CSV_BROWSER_UPLOADER_OPEN_FAILED", ex,
                     db=self.db, target_name=name)
-                self._snack(f"⚠️ File picker error: {ex}",
+                self._snack(f"⚠️ Browser uploader error: {ex}",
                             ft.Colors.RED_500)
 
         def cancel(ev):

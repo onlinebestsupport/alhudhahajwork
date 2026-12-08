@@ -9,7 +9,7 @@ import flet.fastapi as flet_fastapi
 from fastapi import (FastAPI, HTTPException, Request, File,
                      UploadFile, Form, Depends)
 from fastapi.responses import (FileResponse, RedirectResponse,
-                               Response, JSONResponse)
+                               Response, JSONResponse, HTMLResponse)
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 import uvicorn
@@ -1451,6 +1451,101 @@ def _build_app() -> FastAPI:
                                 detail="Config update failed")
         _boot_log(f"Gallery delete OK: {url}")
         return {"success": True}
+
+    # -----------------------------------------------------------------------------
+    # 21.5.8b — Browser-native CSV replacement upload
+    # -----------------------------------------------------------------------------
+    @app.get("/data-admin-csv-upload")
+    async def data_admin_csv_upload_page(request: Request):
+        from html import escape
+        from core.data_admin_tab import peek_csv_upload_token
+
+        token = request.query_params.get("token", "")
+        payload = peek_csv_upload_token(token)
+        if not payload:
+            log_event("DATA_ADMIN", "CSV_BROWSER_TOKEN_REJECTED",
+                      level="WARN", reason="missing_or_expired", token_present=bool(token))
+            return HTMLResponse(
+                "<h2>CSV upload link expired</h2>"
+                "<p>Return to Data Admin and choose Upload Replace again.</p>",
+                status_code=410)
+        target_name = escape(payload["target_name"])
+        token_value = escape(token, quote=True)
+        body = f"""<!doctype html>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Replace {target_name}</title>
+<style>body{{font-family:Arial,sans-serif;max-width:640px;margin:32px auto;padding:20px}}
+button{{background:#dc2626;color:white;border:0;border-radius:6px;padding:12px 18px;font-size:16px}}
+input{{margin:18px 0;font-size:16px}} .note{{background:#fee2e2;padding:12px;border-radius:6px}}
+</style></head><body>
+<h2>Replace {target_name}</h2>
+<p class="note">Select the updated CSV file. The existing file will be backed up
+before replacement and the database will reload automatically.</p>
+<form method="post" enctype="multipart/form-data"
+      action="/api/admin/data-admin-csv-upload?token={token_value}">
+<input type="file" name="file" accept=".csv,text/csv" required><br>
+<button type="submit">Upload and Replace CSV</button></form>
+<p>You may close this page after a successful upload.</p>
+</body></html>"""
+        return HTMLResponse(body, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/admin/data-admin-csv-upload")
+    async def data_admin_csv_upload(request: Request,
+                                    file: UploadFile = File(...)):
+        from html import escape
+        from types import SimpleNamespace
+        from core.data_admin_tab import (consume_csv_upload_token,
+                                         DataAdminTab)
+
+        token = request.query_params.get("token", "")
+        payload = consume_csv_upload_token(token)
+        if not payload:
+            log_event("DATA_ADMIN", "CSV_BROWSER_TOKEN_REJECTED",
+                      level="WARN", reason="missing_expired_or_already_used",
+                      token_present=bool(token))
+            return HTMLResponse("<h2>Upload link expired or already used</h2>",
+                                status_code=410)
+        if not file.filename or not file.filename.lower().endswith(".csv"):
+            log_event("DATA_ADMIN", "CSV_BROWSER_UPLOAD_FAILED", level="WARN",
+                      target_name=payload["target_name"], source_name=file.filename or "",
+                      reason="invalid_extension")
+            return HTMLResponse("<h2>Only CSV files are accepted</h2>",
+                                status_code=400)
+        data = await file.read()
+        if not data:
+            log_event("DATA_ADMIN", "CSV_BROWSER_UPLOAD_FAILED", level="WARN",
+                      target_name=payload["target_name"], source_name=file.filename,
+                      reason="empty_file")
+            return HTMLResponse("<h2>The selected file is empty</h2>",
+                                status_code=400)
+        if len(data) > 25 * 1024 * 1024:
+            log_event("DATA_ADMIN", "CSV_BROWSER_UPLOAD_FAILED", level="WARN",
+                      target_name=payload["target_name"], source_name=file.filename,
+                      byte_count=len(data), reason="size_limit")
+            return HTMLResponse("<h2>CSV file is too large</h2>",
+                                status_code=400)
+
+        messages = []
+        tab = DataAdminTab.__new__(DataAdminTab)
+        tab.data_dir = Path(AppState.db.data_dir).resolve()
+        tab.db = AppState.db
+        tab.current_user = {"id": payload.get("user_id", "")}
+        tab._pending_upload_table = payload["target_name"]
+        tab._snack = lambda message, *args, **kwargs: messages.append(str(message))
+        tab.refresh = lambda *args, **kwargs: None
+        log_event("DATA_ADMIN", "CSV_BROWSER_UPLOAD_RECEIVED", db=AppState.db,
+                  target_name=payload["target_name"], source_name=file.filename,
+                  byte_count=len(data))
+        tab._do_upload(SimpleNamespace(name=file.filename, bytes=data))
+        message = messages[-1] if messages else "Upload processing completed"
+        status = 200 if message.startswith("✅") else 500
+        log_event("DATA_ADMIN", "CSV_BROWSER_UPLOAD_SUCCESS" if status == 200
+                  else "CSV_BROWSER_UPLOAD_FAILED", db=AppState.db,
+                  target_name=payload["target_name"], source_name=file.filename,
+                  byte_count=len(data), result=message)
+        return HTMLResponse(
+            f"<h2>{escape(message)}</h2><p><a href=\"/admin\">Return to Admin</a></p>",
+            status_code=status)
 
     # -----------------------------------------------------------------------------
     # 21.5.8c — Traveler document upload
