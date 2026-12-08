@@ -399,6 +399,7 @@ class DataAdminTab:
 
         # ---- Container for CSV cards ----
         self.cards_container = ft.Column(spacing=8)
+        self.csv_backups_container = ft.Column(spacing=4)
 
         # ---- Tab 1 Assembly ----
         tab1_content = ft.Column(
@@ -421,6 +422,20 @@ class DataAdminTab:
                             size=10, color=ft.Colors.GREY_600,
                             italic=True),
                         self.cards_container,
+                        ft.Divider(height=1, color="#e2e8f0"),
+                        ft.Row([
+                            ft.Text("💾", size=14),
+                            ft.Text("Latest 10 CSV replacement backups",
+                                    size=13, weight=ft.FontWeight.BOLD,
+                                    color="#92400e"),
+                        ], spacing=6),
+                        ft.Text(
+                            "The newest ten pre-upload/pre-import files are "
+                            "listed below. Older backups remain available and "
+                            "are not deleted automatically.",
+                            size=10, color=ft.Colors.GREY_600,
+                            italic=True),
+                        self.csv_backups_container,
                     ], spacing=8),
                     padding=12, bgcolor=ft.Colors.WHITE,
                     border_radius=12,
@@ -586,6 +601,7 @@ class DataAdminTab:
             self.stats_labels["rows"].value = str(total_rows)
             self.stats_labels["size"].value = _human_size(total_size)
             self.stats_labels["backups"].value = str(backup_count)
+            csv_backup_count = self._refresh_csv_replacement_backups()
 
             # ---- Documents ----
             self._documents_refresh()
@@ -601,6 +617,7 @@ class DataAdminTab:
                 data_dir=str(self.data_dir), table_count=len(csvs),
                 total_rows=total_rows, total_size=total_size,
                 backup_count=backup_count, table_rows=table_rows,
+                csv_replacement_backup_count=csv_backup_count,
                 travelers_row_count=table_rows.get("travelers.csv"),
                 travelers_fingerprint=travelers_fingerprint)
         except Exception as ex:
@@ -609,6 +626,64 @@ class DataAdminTab:
                 data_dir=str(self.data_dir))
             self._show_status(f"❌ Refresh failed: {ex}",
                               ft.Colors.RED_500)
+
+    # =============================================================================
+    # §3.8a  _refresh_csv_replacement_backups — show latest ten, retain all
+    # =============================================================================
+    def _refresh_csv_replacement_backups(self):
+        """Render the newest ten CSV replacement backups without deleting any."""
+        container = getattr(self, "csv_backups_container", None)
+        if container is None:
+            return 0
+        container.controls.clear()
+        backup_dir = self.data_dir / "backups"
+        backups = []
+        try:
+            if backup_dir.exists():
+                for pattern in ("*.pre-upload.bak", "*.pre-import.bak"):
+                    for path in backup_dir.glob(pattern):
+                        try:
+                            stat = path.stat()
+                            backups.append((stat.st_mtime, path, stat.st_size))
+                        except OSError as ex:
+                            log_exception(
+                                "DATA_ADMIN", "CSV_BACKUP_STAT_FAILED", ex,
+                                db=self.db, backup_path=str(path))
+            backups.sort(key=lambda item: item[0], reverse=True)
+            for mtime, path, size in backups[:10]:
+                timestamp = datetime.fromtimestamp(mtime).strftime(
+                    "%Y-%m-%d %H:%M")
+                container.controls.append(
+                    ft.Container(
+                        content=ft.Row([
+                            ft.Text(path.name, size=10, expand=True,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS),
+                            ft.Text(
+                                f"{timestamp} · {_human_size(size)}", size=9,
+                                color=ft.Colors.GREY_600),
+                        ], spacing=6),
+                        padding=ft.Padding.symmetric(horizontal=8, vertical=5),
+                        bgcolor="#fffbeb",
+                        border=ft.Border.all(1, "#fde68a"),
+                        border_radius=6))
+            if not backups:
+                container.controls.append(
+                    ft.Text("No CSV replacement backups yet.", size=10,
+                            color=ft.Colors.GREY_600, italic=True))
+            log_event(
+                "DATA_ADMIN", "CSV_BACKUP_LIST_REFRESHED", db=self.db,
+                backup_dir=str(backup_dir), total_count=len(backups),
+                displayed_count=min(10, len(backups)))
+            return len(backups)
+        except Exception as ex:
+            log_exception(
+                "DATA_ADMIN", "CSV_BACKUP_LIST_REFRESH_FAILED", ex,
+                db=self.db, backup_dir=str(backup_dir))
+            container.controls.append(
+                ft.Text("Unable to list CSV replacement backups.", size=10,
+                        color=ft.Colors.RED_600))
+            return 0
 
     # =============================================================================
     # §3.9  _build_table_card
