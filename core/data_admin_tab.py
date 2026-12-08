@@ -316,7 +316,7 @@ class DataAdminTab:
             ("tables",  "📄", "Tables",     "#2563eb"),
             ("rows",    "📊", "Total Rows", "#059669"),
             ("size",    "💾", "DB Size",    "#7c3aed"),
-            ("backups", "📦", "Backups",    "#d97706"),
+            ("backups", "📦", "Full Backups", "#d97706"),
         ]
         stat_cards = []
         for key, icon, label, color in stat_specs:
@@ -608,7 +608,8 @@ class DataAdminTab:
 
             self._show_status(
                 f"✅ Loaded {len(csvs)} tables, "
-                f"{total_rows} rows, {backup_count} backups",
+                f"{total_rows} rows, {backup_count} full backups, "
+                f"{csv_backup_count} CSV replacement backups",
                 ft.Colors.GREEN_700)
 
             self._safe_update()
@@ -617,15 +618,79 @@ class DataAdminTab:
                 data_dir=str(self.data_dir), table_count=len(csvs),
                 total_rows=total_rows, total_size=total_size,
                 backup_count=backup_count, table_rows=table_rows,
+                full_backup_zip_count=backup_count,
                 csv_replacement_backup_count=csv_backup_count,
                 travelers_row_count=table_rows.get("travelers.csv"),
                 travelers_fingerprint=travelers_fingerprint)
+            self._log_database_correlation(
+                source="CSV_REFRESH", data_admin_table_rows=table_rows,
+                csv_replacement_backup_count=csv_backup_count,
+                full_backup_zip_count=backup_count)
         except Exception as ex:
             log_exception(
                 "DATA_ADMIN", "CSV_REFRESH_FAILED", ex, db=self.db,
                 data_dir=str(self.data_dir))
             self._show_status(f"❌ Refresh failed: {ex}",
                               ft.Colors.RED_500)
+
+    # =============================================================================
+    # §3.8b  _log_database_correlation — compare loaded state with CSV cards
+    # =============================================================================
+    def _log_database_correlation(self, source, data_admin_table_rows=None,
+                                  target_name=None,
+                                  csv_replacement_backup_count=None,
+                                  full_backup_zip_count=None):
+        """Log the loaded database counts beside the Data Admin counts."""
+        try:
+            known_tables = (
+                "users", "travelers", "batches", "payments", "invoices",
+                "receipts", "activity_log", "backup_history",
+                "company_settings")
+            loaded_rows = {}
+            for table in known_tables:
+                frame = getattr(self.db, table, None)
+                if frame is not None:
+                    loaded_rows[f"{table}.csv"] = len(frame)
+            admin_rows = dict(data_admin_table_rows or {})
+            comparable = {
+                name: {"database": loaded_rows.get(name),
+                       "data_admin": admin_rows.get(name)}
+                for name in sorted(set(loaded_rows) & set(admin_rows))
+            }
+            mismatches = {
+                name: values for name, values in comparable.items()
+                if values["database"] != values["data_admin"]
+            }
+            backup_dir = self.data_dir / "backups"
+            replacement_files = []
+            if backup_dir.exists():
+                for pattern in ("*.pre-upload.bak", "*.pre-import.bak"):
+                    replacement_files.extend(backup_dir.glob(pattern))
+            if full_backup_zip_count is None:
+                full_backup_zip_count = len(list(backup_dir.glob("*.zip"))) \
+                    if backup_dir.exists() else 0
+            if csv_replacement_backup_count is None:
+                csv_replacement_backup_count = len(replacement_files)
+            log_event(
+                "DATA_ADMIN", "DATABASE_STATE_CORRELATION", db=self.db,
+                source=source, target_name=target_name,
+                data_dir=str(self.data_dir),
+                loaded_table_rows=loaded_rows,
+                data_admin_table_rows=admin_rows,
+                loaded_total_rows=sum(loaded_rows.values()),
+                data_admin_total_rows=sum(admin_rows.values()),
+                comparable_table_count=len(comparable),
+                mismatch_count=len(mismatches), mismatches=mismatches,
+                full_backup_zip_count=full_backup_zip_count,
+                csv_replacement_backup_count=csv_replacement_backup_count,
+                total_backup_artifacts=(full_backup_zip_count +
+                                        csv_replacement_backup_count))
+            return mismatches
+        except Exception as ex:
+            log_exception(
+                "DATA_ADMIN", "DATABASE_STATE_CORRELATION_FAILED", ex,
+                db=self.db, source=source, data_dir=str(self.data_dir))
+            return {"_error": str(ex)}
 
     # =============================================================================
     # §3.8a  _refresh_csv_replacement_backups — show latest ten, retain all
