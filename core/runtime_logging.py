@@ -20,7 +20,7 @@ from pathlib import Path
 
 
 # [1.1] Build fingerprint — lets Railway logs prove which source is running
-APP_BUILD_ID = "2026-12-08-data-admin-correlation-v38"
+APP_BUILD_ID = "2026-12-08-csv-upload-return-v39"
 
 
 # [1.2] _safe — convert diagnostic values without exposing secrets

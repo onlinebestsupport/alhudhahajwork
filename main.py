@@ -1476,16 +1476,28 @@ def _build_app() -> FastAPI:
 <title>Replace {target_name}</title>
 <style>body{{font-family:Arial,sans-serif;max-width:640px;margin:32px auto;padding:20px}}
 button{{background:#dc2626;color:white;border:0;border-radius:6px;padding:12px 18px;font-size:16px}}
-input{{margin:18px 0;font-size:16px}} .note{{background:#fee2e2;padding:12px;border-radius:6px}}
+button:disabled{{opacity:.65}} input{{margin:18px 0;font-size:16px}}
+.note{{background:#fee2e2;padding:12px;border-radius:6px}}
+.status{{margin-top:16px;padding:12px;border-radius:6px;background:#eff6ff;color:#1e3a8a}}
 </style></head><body>
 <h2>Replace {target_name}</h2>
 <p class="note">Select the updated CSV file. The existing file will be backed up
 before replacement and the database will reload automatically.</p>
-<form method="post" enctype="multipart/form-data"
+<form id="upload-form" method="post" enctype="multipart/form-data"
       action="/api/admin/data-admin-csv-upload?token={token_value}">
 <input type="file" name="file" accept=".csv,text/csv" required><br>
-<button type="submit">Upload and Replace CSV</button></form>
-<p>You may close this page after a successful upload.</p>
+<button id="upload-button" type="submit">Upload and Replace CSV</button></form>
+<div id="upload-status" class="status" role="status">Ready to upload.</div>
+<script>
+const form = document.getElementById('upload-form');
+const button = document.getElementById('upload-button');
+const status = document.getElementById('upload-status');
+form.addEventListener('submit', function() {{
+  button.disabled = true;
+  button.textContent = 'Uploading…';
+  status.textContent = 'Uploading and reloading the database. Please wait…';
+}});
+</script>
 </body></html>"""
         return HTMLResponse(body, headers={"Cache-Control": "no-store"})
 
@@ -1543,9 +1555,46 @@ before replacement and the database will reload automatically.</p>
                   else "CSV_BROWSER_UPLOAD_FAILED", db=AppState.db,
                   target_name=payload["target_name"], source_name=file.filename,
                   byte_count=len(data), result=message)
-        return HTMLResponse(
-            f"<h2>{escape(message)}</h2><p><a href=\"/admin\">Return to Admin</a></p>",
-            status_code=status)
+        safe_message = escape(message)
+        if status == 200:
+            result_body = f"""<!doctype html>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CSV upload complete</title>
+<style>body{{font-family:Arial,sans-serif;max-width:640px;margin:32px auto;padding:20px}}
+.ok{{background:#dcfce7;color:#166534;padding:14px;border-radius:6px}}
+button{{background:#2563eb;color:white;border:0;border-radius:6px;padding:12px 18px;font-size:16px}}
+</style></head><body>
+<h2>CSV upload complete</h2><p class="ok">{safe_message}</p>
+<p id="return-status">Refreshing the Data Admin page…</p>
+<button type="button" onclick="returnToAdmin()">Return to Data Admin</button>
+<script>
+function returnToAdmin() {{
+  try {{
+    if (window.opener && !window.opener.closed) {{
+      window.opener.location.reload();
+      window.opener.focus();
+      window.close();
+      return;
+    }}
+  }} catch (e) {{}}
+  if (window.history.length > 1) {{ window.history.back(); return; }}
+  document.getElementById('return-status').textContent =
+    'Upload finished. Use your browser Back button to return to Data Admin.';
+}}
+setTimeout(returnToAdmin, 700);
+</script></body></html>"""
+        else:
+            result_body = f"""<!doctype html>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CSV upload failed</title>
+<style>body{{font-family:Arial,sans-serif;max-width:640px;margin:32px auto;padding:20px}}
+.error{{background:#fee2e2;color:#991b1b;padding:14px;border-radius:6px}}
+</style></head><body><h2>CSV upload failed</h2>
+<p class="error">{safe_message}</p>
+<p>Correct the file and use the Data Admin Upload Replace button again.</p>
+</body></html>"""
+        return HTMLResponse(result_body, status_code=status,
+                            headers={"Cache-Control": "no-store"})
 
     # -----------------------------------------------------------------------------
     # 21.5.8c — Traveler document upload
