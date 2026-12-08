@@ -1300,7 +1300,33 @@ class DataAdminTab:
                 log_event(
                     "DATA_ADMIN", "CSV_BROWSER_UPLOADER_OPENED",
                     db=self.db, target_name=name)
-                self.page_ref.launch_url(url)
+
+                async def _open_browser_uploader():
+                    try:
+                        launcher = ft.UrlLauncher()
+                        try:
+                            await launcher.launch_url(
+                                url, web_only_window_name="_blank")
+                        except TypeError:
+                            # Older Flet builds do not accept the target kwarg.
+                            await launcher.launch_url(url)
+                        log_event(
+                            "DATA_ADMIN", "CSV_BROWSER_UPLOADER_LAUNCHED",
+                            db=self.db, target_name=name)
+                    except Exception as launch_error:
+                        log_exception(
+                            "DATA_ADMIN", "CSV_BROWSER_UPLOADER_LAUNCH_FAILED",
+                            launch_error, db=self.db, target_name=name)
+                        self._snack(
+                            f"⚠️ Browser uploader error: {launch_error}",
+                            ft.Colors.RED_500)
+
+                run_task = getattr(self.page_ref, "run_task", None)
+                if callable(run_task):
+                    run_task(_open_browser_uploader)
+                else:
+                    # Keep compatibility with minimal Flet test/page objects.
+                    asyncio.create_task(_open_browser_uploader())
             except Exception as ex:
                 log_exception(
                     "DATA_ADMIN", "CSV_BROWSER_UPLOADER_OPEN_FAILED", ex,
