@@ -6,6 +6,7 @@
 
 import flet as ft
 import flet.fastapi as flet_fastapi
+import hmac
 from fastapi import (FastAPI, HTTPException, Request, File,
                      UploadFile, Form, Depends)
 from fastapi.responses import (FileResponse, RedirectResponse,
@@ -1486,6 +1487,8 @@ before replacement and the database will reload automatically.</p>
 <form id="upload-form" method="post" enctype="multipart/form-data"
       action="/api/admin/data-admin-csv-upload?token={token_value}">
 <input type="file" name="file" accept=".csv,text/csv" required><br>
+<input type="password" name="password" autocomplete="current-password"
+       placeholder="CSV upload password" required><br>
 <button id="upload-button" type="submit">Upload and Replace CSV</button></form>
 <div id="upload-status" class="status" role="status">Ready to upload.</div>
 <script>
@@ -1503,17 +1506,40 @@ form.addEventListener('submit', function() {{
 
     @app.post("/api/admin/data-admin-csv-upload")
     async def data_admin_csv_upload(request: Request,
-                                    file: UploadFile = File(...)):
+                                    file: UploadFile = File(...),
+                                    password: str = Form("")):
         from html import escape
         from types import SimpleNamespace
         from core.data_admin_tab import (consume_csv_upload_token,
-                                         DataAdminTab)
+                                         peek_csv_upload_token, DataAdminTab)
 
         token = request.query_params.get("token", "")
-        payload = consume_csv_upload_token(token)
+        payload = peek_csv_upload_token(token)
         if not payload:
             log_event("DATA_ADMIN", "CSV_BROWSER_TOKEN_REJECTED",
                       level="WARN", reason="missing_expired_or_already_used",
+                      token_present=bool(token))
+            return HTMLResponse("<h2>Upload link expired or already used</h2>",
+                                status_code=410)
+        configured_password = os.getenv("DATA_ADMIN_CSV_UPLOAD_PASSWORD", "")
+        if not configured_password:
+            log_event("DATA_ADMIN", "CSV_BROWSER_PASSWORD_REJECTED",
+                      level="ERROR", target_name=payload["target_name"],
+                      reason="password_variable_missing")
+            return HTMLResponse(
+                "<h2>CSV upload password is not configured</h2>"
+                "<p>Set DATA_ADMIN_CSV_UPLOAD_PASSWORD in Railway variables.</p>",
+                status_code=503)
+        if not password or not hmac.compare_digest(password, configured_password):
+            log_event("DATA_ADMIN", "CSV_BROWSER_PASSWORD_REJECTED",
+                      level="WARN", target_name=payload["target_name"],
+                      reason="invalid_password")
+            return HTMLResponse("<h2>Incorrect CSV upload password</h2>",
+                                status_code=401)
+        payload = consume_csv_upload_token(token)
+        if not payload:
+            log_event("DATA_ADMIN", "CSV_BROWSER_TOKEN_REJECTED",
+                      level="WARN", reason="consumed_during_password_check",
                       token_present=bool(token))
             return HTMLResponse("<h2>Upload link expired or already used</h2>",
                                 status_code=410)
